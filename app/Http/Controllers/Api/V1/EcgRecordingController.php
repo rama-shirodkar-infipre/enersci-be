@@ -391,6 +391,7 @@ class EcgRecordingController extends Controller
         }
 
         $isParticipant = (int) $consultationRecord->patient_id === $userId
+            || (int) ($consultationRecord->created_by ?? 0) === $userId
             || ($consultationRecord->clinician_id !== null && (int) $consultationRecord->clinician_id === $userId && $this->isClinician($userId));
         if (! $isParticipant && ! $this->isAdmin($userId)) {
             return response()->json(['message' => 'Consultation not found.'], 404);

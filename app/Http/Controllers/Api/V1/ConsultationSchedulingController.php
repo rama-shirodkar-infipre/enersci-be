@@ -175,14 +175,24 @@ class ConsultationSchedulingController extends Controller
         $validated = $request->validate([
             'clinician_id' => ['required', 'integer', 'exists:clinician_profiles,user_id'],
             'service_tier_id' => ['required', 'integer', 'exists:service_tiers,id'],
+            'patient_id' => ['sometimes', 'integer', 'exists:patient_profiles,user_id'],
             'starts_at' => ['required', 'date'],
             'timezone' => ['required', 'timezone'],
         ]);
 
-        $localStart = Carbon::parse($validated['starts_at'], $validated['timezone']);
+        $subjectPatientId = (int) ($validated['patient_id'] ?? $patientId);
+        if ($subjectPatientId !== $patientId && ! DB::table('patient_relationships')
+            ->where('patient_id', $patientId)
+            ->where('related_patient_id', $subjectPatientId)
+            ->where('is_active', true)
+            ->exists()) {
+            return response()->json(['message' => 'You can only book for yourself or an active linked family member.'], 403);
+        }
+
+        $localStart = Carbon::parse($validated['starts_at'])->setTimezone($validated['timezone']);
         $startsAt = $localStart->copy()->utc()->toDateTimeString();
 
-        $hold = DB::transaction(function () use ($validated, $patientId, $localStart, $startsAt): array|JsonResponse {
+        $hold = DB::transaction(function () use ($validated, $patientId, $subjectPatientId, $localStart, $startsAt): array|JsonResponse {
             $clinicianId = (int) $validated['clinician_id'];
             DB::table('clinician_profiles')->where('user_id', $clinicianId)->lockForUpdate()->first();
 
@@ -203,7 +213,8 @@ class ConsultationSchedulingController extends Controller
             $endsAt = $end->copy()->utc()->toDateTimeString();
             $id = DB::table('slot_holds')->insertGetId([
                 'clinician_id' => $clinicianId,
-                'patient_id' => $patientId,
+                'patient_id' => $subjectPatientId,
+                'created_by' => $patientId,
                 'service_tier_id' => $validated['service_tier_id'],
                 'starts_at' => $startsAt,
                 'ends_at' => $endsAt,
@@ -229,7 +240,10 @@ class ConsultationSchedulingController extends Controller
     {
         $updated = DB::table('slot_holds')
             ->where('id', $slotHold)
-            ->where('patient_id', $request->user()->id)
+            ->where(fn ($query) => $query->where('created_by', $request->user()->id)
+                ->orWhere(function ($selfQuery) use ($request): void {
+                    $selfQuery->whereNull('created_by')->where('patient_id', $request->user()->id);
+                }))
             ->where('state', 'held')
             ->update(['state' => 'released', 'updated_at' => now()]);
 

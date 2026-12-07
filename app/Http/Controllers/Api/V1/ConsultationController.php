@@ -29,6 +29,7 @@ class ConsultationController extends Controller
             'service_tier_id' => ['required', 'integer', 'exists:service_tiers,id'],
             'service_mode_id' => ['required', 'integer', 'exists:service_modes,id'],
             'slot_hold_id' => ['required', 'integer', 'exists:slot_holds,id'],
+            'patient_id' => ['sometimes', 'integer', 'exists:patient_profiles,user_id'],
             'reason' => ['nullable', 'string', 'max:2000'],
             'locale_id' => ['nullable', 'integer', 'exists:locales,id'],
             'starts_at' => ['prohibited'],
@@ -37,14 +38,23 @@ class ConsultationController extends Controller
             'ecg_recording_ids.*' => ['integer', 'distinct'],
         ])->validate();
 
+        $subjectPatientId = (int) ($validated['patient_id'] ?? $user->id);
+        if ($subjectPatientId !== (int) $user->id && ! DB::table('patient_relationships')
+            ->where('patient_id', $user->id)
+            ->where('related_patient_id', $subjectPatientId)
+            ->where('is_active', true)
+            ->exists()) {
+            return response()->json(['message' => 'You can only request a consultation for yourself or an active linked family member.'], 403);
+        }
+
         $recordingIds = collect($validated['ecg_recording_ids'] ?? [])
             ->map(fn (int|string $recordingId): int => (int) $recordingId)
             ->sort()
             ->values()
             ->all();
-        $result = DB::transaction(function () use ($validated, $recordingIds, $user): array|JsonResponse {
+        $result = DB::transaction(function () use ($validated, $recordingIds, $user, $subjectPatientId): array|JsonResponse {
             $profile = DB::table('patient_profiles')
-                ->where('user_id', $user->id)
+                ->where('user_id', $subjectPatientId)
                 ->lockForUpdate()
                 ->first();
 
@@ -55,7 +65,13 @@ class ConsultationController extends Controller
             }
 
             $existing = DB::table('consultations')
-                ->where('patient_id', $user->id)
+                ->where('patient_id', $subjectPatientId)
+                ->where(function ($query) use ($user): void {
+                    $query->where('created_by', $user->id)
+                        ->orWhere(function ($selfQuery) use ($user): void {
+                            $selfQuery->whereNull('created_by')->where('patient_id', $user->id);
+                        });
+                })
                 ->where('idempotency_key', $validated['idempotency_key'])
                 ->first();
 
@@ -82,7 +98,8 @@ class ConsultationController extends Controller
             }
 
             $slotHold = DB::table('slot_holds')->where('id', $validated['slot_hold_id'])->lockForUpdate()->first();
-            if (! $slotHold || (int) $slotHold->patient_id !== (int) $user->id
+            if (! $slotHold || (int) $slotHold->patient_id !== $subjectPatientId
+                || ((int) ($slotHold->created_by ?? $slotHold->patient_id) !== (int) $user->id)
                 || (int) $slotHold->service_tier_id !== (int) $validated['service_tier_id']
                 || $slotHold->state !== 'held'
                 || Carbon::parse($slotHold->expires_at)->lessThanOrEqualTo(now())
@@ -138,7 +155,7 @@ class ConsultationController extends Controller
 
             if ($recordingIds !== []) {
                 $availableRecordingCount = DB::table('ecg_recordings')
-                    ->where('patient_id', $user->id)
+                    ->where('patient_id', $subjectPatientId)
                     ->whereIn('id', $recordingIds)
                     ->where('state', 'available')
                     ->count();
@@ -153,7 +170,8 @@ class ConsultationController extends Controller
 
             $now = now();
             $consultationId = DB::table('consultations')->insertGetId([
-                'patient_id' => $user->id,
+                'patient_id' => $subjectPatientId,
+                'created_by' => $user->id,
                 'clinician_id' => $slotHold->clinician_id,
                 'service_tier_id' => $validated['service_tier_id'],
                 'service_mode_id' => $validated['service_mode_id'],
@@ -201,7 +219,8 @@ class ConsultationController extends Controller
                 'resource_id' => (string) $consultationId,
                 'payload' => json_encode([
                     'consultation_id' => $consultationId,
-                    'patient_id' => $user->id,
+                    'patient_id' => $subjectPatientId,
+                    'created_by' => $user->id,
                 ], JSON_THROW_ON_ERROR),
                 'available_at' => $now,
                 'created_at' => $now,
@@ -250,10 +269,27 @@ class ConsultationController extends Controller
             ->join('service_tiers', 'service_tiers.id', '=', 'consultations.service_tier_id')
             ->join('service_modes', 'service_modes.id', '=', 'consultations.service_mode_id')
             ->leftJoin('locales', 'locales.id', '=', 'consultations.locale_id')
-            ->where('consultations.patient_id', $user->id)
+            ->leftJoin('users as consultation_patients', 'consultation_patients.id', '=', 'consultations.patient_id')
+            ->leftJoin('users as consultation_creators', 'consultation_creators.id', '=', 'consultations.created_by')
+            ->leftJoin('patient_relationships', function ($join): void {
+                $join->on('patient_relationships.patient_id', '=', 'consultations.created_by')
+                    ->on('patient_relationships.related_patient_id', '=', 'consultations.patient_id')
+                    ->where('patient_relationships.is_active', true);
+            })
+            ->leftJoin('relationship_types', 'relationship_types.id', '=', 'patient_relationships.relationship_type_id')
+            ->where(fn ($query) => $query->where('consultations.patient_id', $user->id)
+                ->orWhere('consultations.created_by', $user->id))
             ->select(
                 'consultations.id',
                 'consultations.patient_id',
+                'consultations.created_by',
+                'consultation_patients.name as patient_name',
+                'consultation_patients.email as patient_email',
+                'consultation_patients.phone as patient_phone',
+                'consultation_creators.name as creator_name',
+                'relationship_types.id as relationship_type_id',
+                'relationship_types.code as relationship_code',
+                'relationship_types.name as relationship_name',
                 'consultations.state',
                 'consultations.version',
                 'consultations.service_tier_id',
@@ -660,7 +696,7 @@ class ConsultationController extends Controller
         $result = DB::transaction(function () use ($consultation, $validated, $patientId): array|JsonResponse {
             $record = DB::table('consultations')
                 ->where('id', $consultation)
-                ->where('patient_id', $patientId)
+                ->where(fn ($query) => $query->where('patient_id', $patientId)->orWhere('created_by', $patientId))
                 ->lockForUpdate()
                 ->first();
 
@@ -714,6 +750,8 @@ class ConsultationController extends Controller
     {
         return [
             'id' => $consultation->id,
+            'patient_id' => (int) $consultation->patient_id,
+            'created_by' => $consultation->created_by === null ? null : (int) $consultation->created_by,
             'state' => $consultation->state,
             'version' => (int) $consultation->version,
             'service_tier_id' => $consultation->service_tier_id,
@@ -736,6 +774,22 @@ class ConsultationController extends Controller
         return [
             'id' => (int) $consultation->id,
             'patient_id' => (int) $consultation->patient_id,
+            'created_by' => $consultation->created_by === null ? null : (int) $consultation->created_by,
+            'created_by_patient' => $consultation->created_by === null ? null : [
+                'id' => (int) $consultation->created_by,
+                'name' => $consultation->creator_name,
+            ],
+            'patient' => [
+                'id' => (int) $consultation->patient_id,
+                'name' => $consultation->patient_name,
+                'email' => $consultation->patient_email,
+                'phone' => $consultation->patient_phone,
+            ],
+            'relationship' => $consultation->relationship_type_id === null ? null : [
+                'id' => (int) $consultation->relationship_type_id,
+                'code' => $consultation->relationship_code,
+                'name' => $consultation->relationship_name,
+            ],
             'clinician_id' => $consultation->clinician_id === null ? null : (int) $consultation->clinician_id,
             'state' => $consultation->state,
             'version' => (int) $consultation->version,

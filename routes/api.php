@@ -15,6 +15,7 @@ use App\Http\Controllers\Api\V1\EcgRecordingController;
 use App\Http\Controllers\Api\V1\EcgSharingController;
 use App\Http\Controllers\Api\V1\EmergencyController;
 use App\Http\Controllers\Api\V1\FacilityController;
+use App\Http\Controllers\Api\V1\FamilyMemberController;
 use App\Http\Controllers\Api\V1\FaqController;
 use App\Http\Controllers\Api\V1\MedicalItemController;
 use App\Http\Controllers\Api\V1\NotificationController;
@@ -88,6 +89,8 @@ Route::prefix('v1')->group(function (): void {
         Route::post('/me/emergency-contacts', [PatientAdministrationController::class, 'storeEmergencyContact']);
         Route::patch('/me/emergency-contacts/{contact}', [PatientAdministrationController::class, 'updateEmergencyContact']);
         Route::delete('/me/emergency-contacts/{contact}', [PatientAdministrationController::class, 'deleteEmergencyContact']);
+        Route::get('/me/family-members', [FamilyMemberController::class, 'index']);
+        Route::post('/me/family-members', [FamilyMemberController::class, 'store']);
 
         Route::get('/me/earnings', [ClinicianEarningsController::class, 'earnings']);
         Route::get('/me/settlements', [ClinicianEarningsController::class, 'settlements']);

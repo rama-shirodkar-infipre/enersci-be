@@ -20,7 +20,9 @@ class ClinicalReportController extends Controller
             return response()->json(['message' => 'Consultation not found.'], 404);
         }
 
-        if ((int) $record->patient_id === $userId && $record->state !== 'report_released') {
+        $isPatient = ((int) $record->patient_id === $userId || (int) ($record->created_by ?? 0) === $userId)
+            && $this->hasActiveRole($userId, 3);
+        if ($isPatient && $record->state !== 'report_released') {
             return response()->json(['message' => 'The report has not been released yet.'], 409);
         }
 
@@ -358,7 +360,8 @@ class ClinicalReportController extends Controller
 
     private function isConsultationParticipant(object $consultation, int $userId): bool
     {
-        $isPatient = (int) $consultation->patient_id === $userId && $this->hasActiveRole($userId, 3);
+        $isPatient = ((int) $consultation->patient_id === $userId || (int) ($consultation->created_by ?? 0) === $userId)
+            && $this->hasActiveRole($userId, 3);
         $isClinician = (int) $consultation->clinician_id === $userId
             && $this->hasActiveRole($userId, 4)
             && $this->hasVerifiedClinicianProfile($userId);

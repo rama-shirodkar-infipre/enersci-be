@@ -26,7 +26,7 @@ class ConsultationWorkflowController extends Controller
         $result = DB::transaction(function () use ($consultation, $patientId, $validated): array|JsonResponse {
             $record = DB::table('consultations')
                 ->where('id', $consultation)
-                ->where('patient_id', $patientId)
+                ->where(fn ($query) => $query->where('patient_id', $patientId)->orWhere('created_by', $patientId))
                 ->lockForUpdate()
                 ->first();
 
@@ -53,7 +53,7 @@ class ConsultationWorkflowController extends Controller
                 }
             }
 
-            $patientProfile = DB::table('patient_profiles')->where('user_id', $patientId)->first();
+            $patientProfile = DB::table('patient_profiles')->where('user_id', $record->patient_id)->first();
             $now = now();
 
             $rateQuery = DB::table('service_tier_rates')
@@ -189,7 +189,7 @@ class ConsultationWorkflowController extends Controller
         $result = DB::transaction(function () use ($consultation, $patientId, $validated, $storedIdempotencyKey): array|JsonResponse {
             $record = DB::table('consultations')
                 ->where('id', $consultation)
-                ->where('patient_id', $patientId)
+                ->where(fn ($query) => $query->where('patient_id', $patientId)->orWhere('created_by', $patientId))
                 ->lockForUpdate()
                 ->first();
 
@@ -584,7 +584,8 @@ class ConsultationWorkflowController extends Controller
 
     private function isConsultationParticipant(object $consultation, int $userId): bool
     {
-        $isPatient = (int) $consultation->patient_id === $userId && $this->isPatient($userId);
+        $isPatient = ((int) $consultation->patient_id === $userId || (int) ($consultation->created_by ?? 0) === $userId)
+            && $this->isPatient($userId);
         $isAssignedClinician = (int) $consultation->clinician_id === $userId
             && $this->isClinician($userId)
             && $this->hasVerifiedClinicianProfile($userId);

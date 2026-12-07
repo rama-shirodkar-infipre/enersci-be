@@ -445,6 +445,7 @@ class CoreMasterController extends Controller
             'specialties' => ['table' => 'specialties', 'sort' => 'sort_order'],
             'languages' => ['table' => 'languages'],
             'medical-item-types' => ['table' => 'medical_item_types'],
+            'relationship-types' => ['table' => 'relationship_types', 'sort' => 'sort_order'],
             'measurement-units' => ['table' => 'measurement_units'],
             'facility-types' => ['table' => 'facility_types'],
             'facility-capabilities' => ['table' => 'facility_capabilities'],
@@ -543,6 +544,11 @@ class CoreMasterController extends Controller
             'medical-item-types' => [
                 'code' => ['required', 'string', 'max:40', Rule::unique('medical_item_types', 'code')],
                 'name' => ['required', 'string', 'min:2', 'max:100'],
+            ],
+            'relationship-types' => [
+                'code' => ['required', 'string', 'max:40', Rule::unique('relationship_types', 'code')],
+                'name' => ['required', 'string', 'min:2', 'max:100'],
+                'sort_order' => ['sometimes', 'integer', 'min:0'],
             ],
             'measurement-units' => [
                 'code' => ['required', 'string', 'max:30', Rule::unique('measurement_units', 'code')],
@@ -683,7 +689,7 @@ class CoreMasterController extends Controller
 
         $maxNameLength = match ($resource) {
             'locales', 'languages', 'measurement-units', 'currencies', 'emergency-urgency-levels', 'support-priorities' => 80,
-            'medical-item-types', 'payment-providers', 'payment-methods' => 100,
+            'medical-item-types', 'relationship-types', 'payment-providers', 'payment-methods' => 100,
             'data-rights-request-types', 'support-categories', 'notification-categories' => 100,
             'export-formats' => 60,
             default => 120,
@@ -697,6 +703,10 @@ class CoreMasterController extends Controller
         }
 
         if ($resource === 'specialties') {
+            $rules['sort_order'] = ['sometimes', 'integer', 'min:0'];
+        }
+
+        if ($resource === 'relationship-types') {
             $rules['sort_order'] = ['sometimes', 'integer', 'min:0'];
         }
 
