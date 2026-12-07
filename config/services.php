@@ -2,6 +2,10 @@
 
 return [
 
+    'admin_bootstrap' => [
+        'token' => env('ADMIN_BOOTSTRAP_TOKEN'),
+    ],
+
     /*
     |--------------------------------------------------------------------------
     | Third Party Services

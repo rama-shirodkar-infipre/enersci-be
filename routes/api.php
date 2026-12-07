@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\V1\AdminAccountController;
 use App\Http\Controllers\Api\V1\AdminDashboardController;
 use App\Http\Controllers\Api\V1\AdminExportController;
 use App\Http\Controllers\Api\V1\AuthController;
@@ -29,6 +30,8 @@ use App\Http\Controllers\Api\V1\SupportTicketController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function (): void {
+    Route::post('/admin/bootstrap', [AdminAccountController::class, 'bootstrap'])->middleware('throttle:3,1');
+
     Route::middleware('throttle:10,1')->group(function (): void {
         Route::post('/register', [AuthController::class, 'register']);
         Route::post('/login', [AuthController::class, 'login']);
@@ -62,6 +65,9 @@ Route::prefix('v1')->group(function (): void {
         Route::delete('/me/push-devices/{device}', [NotificationController::class, 'revokeDevice']);
 
         Route::get('/admin/dashboard', [AdminDashboardController::class, 'index']);
+        Route::post('/admin/admins', [AdminAccountController::class, 'createAdmin']);
+        Route::post('/admin/coordinators', [AdminAccountController::class, 'createCoordinator']);
+        Route::get('/admin/roles', [AdminAccountController::class, 'roles']);
         Route::post('/admin/exports', [AdminExportController::class, 'store']);
         Route::get('/admin/export-requests', [AdminExportController::class, 'index']);
 
