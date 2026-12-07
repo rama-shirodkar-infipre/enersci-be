@@ -1,0 +1,372 @@
+<?php
+
+namespace App\Http\Controllers\Api\V1;
+
+use App\Http\Controllers\Controller;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+class ConsultationSchedulingController extends Controller
+{
+    /** List verified cardiologists who match a service tier's specialties. */
+    public function specialists(Request $request): JsonResponse
+    {
+        $filters = $request->validate([
+            'service_tier_id' => ['required', 'integer', 'exists:service_tiers,id'],
+            'specialty_id' => ['sometimes', 'integer', 'exists:specialties,id'],
+        ]);
+
+        $tierId = (int) $filters['service_tier_id'];
+        $specialtyIds = DB::table('service_tier_specialties')
+            ->where('service_tier_id', $tierId)
+            ->pluck('specialty_id');
+
+        if (isset($filters['specialty_id'])) {
+            $specialtyIds = $specialtyIds->intersect([(int) $filters['specialty_id']]);
+        }
+
+        if ($specialtyIds->isEmpty()) {
+            return response()->json(['data' => []]);
+        }
+
+        $doctors = DB::table('clinician_profiles')
+            ->join('users', 'users.id', '=', 'clinician_profiles.user_id')
+            ->join('role_assignments', 'role_assignments.user_id', '=', 'users.id')
+            ->join('clinician_service_tiers', 'clinician_service_tiers.clinician_id', '=', 'users.id')
+            ->join('clinician_specialties', 'clinician_specialties.clinician_id', '=', 'users.id')
+            ->join('specialties', 'specialties.id', '=', 'clinician_specialties.specialty_id')
+            ->where('clinician_profiles.verification_status', 'verified')
+            ->where('users.status', 'active')
+            ->where('role_assignments.role_id', 4)
+            ->where(function ($query): void {
+                $query->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now());
+            })
+            ->where(function ($query): void {
+                $query->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now());
+            })
+            ->where('clinician_service_tiers.service_tier_id', $tierId)
+            ->where('clinician_service_tiers.is_active', true)
+            ->where(function ($query): void {
+                $query->whereNull('clinician_service_tiers.eligible_from')->orWhere('clinician_service_tiers.eligible_from', '<=', now()->toDateString());
+            })
+            ->where(function ($query): void {
+                $query->whereNull('clinician_service_tiers.eligible_to')->orWhere('clinician_service_tiers.eligible_to', '>=', now()->toDateString());
+            })
+            ->whereIn('clinician_specialties.specialty_id', $specialtyIds)
+            ->select('users.id', 'clinician_profiles.public_name', 'clinician_profiles.professional_title', 'clinician_profiles.biography')
+            ->distinct()
+            ->orderBy('clinician_profiles.public_name')
+            ->get();
+
+        return response()->json(['data' => $doctors]);
+    }
+
+    /** Show available appointment starts for one verified doctor on one date. */
+    public function slots(Request $request, int $clinician): JsonResponse
+    {
+        $filters = $request->validate([
+            'service_tier_id' => ['required', 'integer', 'exists:service_tiers,id'],
+            'date' => ['required', 'date_format:Y-m-d', 'after_or_equal:today'],
+        ]);
+
+        $specialties = DB::table('service_tier_specialties')
+            ->join('clinician_specialties', 'clinician_specialties.specialty_id', '=', 'service_tier_specialties.specialty_id')
+            ->where('service_tier_specialties.service_tier_id', $filters['service_tier_id'])
+            ->where('clinician_specialties.clinician_id', $clinician)
+            ->exists();
+
+        if (! $this->doctorCanTakeTier($clinician, (int) $filters['service_tier_id']) || ! $specialties) {
+            return response()->json(['message' => 'This doctor is not eligible for this service tier and its specialties.'], 422);
+        }
+
+        $tier = DB::table('service_tiers')->where('id', $filters['service_tier_id'])->first();
+        if (! $tier || ! $tier->consultation_duration_minutes) {
+            return response()->json(['message' => 'Set a consultation duration for this service tier first.'], 409);
+        }
+
+        return response()->json([
+            'data' => $this->availableSlots($clinician, (int) $filters['service_tier_id'], $filters['date']),
+            'consultation_duration_minutes' => (int) $tier->consultation_duration_minutes,
+        ]);
+    }
+
+    /** Let a cardiologist save their repeating weekly availability. */
+    public function updateAvailability(Request $request): JsonResponse
+    {
+        $clinicianId = (int) $request->user()->id;
+        if (! $this->isClinician($clinicianId)) {
+            return response()->json(['message' => 'This account does not have the Cardiologist role.'], 403);
+        }
+        if (! $this->doctorCanManageAvailability($clinicianId)) {
+            return response()->json(['message' => 'A verified cardiologist profile is required.'], 403);
+        }
+
+        $validated = $request->validate([
+            'windows' => ['required', 'array', 'max:50'],
+            'windows.*.day_of_week' => ['required', 'integer', 'between:0,6'],
+            'windows.*.starts_at' => ['required', 'date_format:H:i'],
+            'windows.*.ends_at' => ['required', 'date_format:H:i', 'after:windows.*.starts_at'],
+            'windows.*.timezone' => ['required', 'timezone'],
+            'windows.*.max_concurrent_bookings' => ['sometimes', 'integer', 'min:1', 'max:20'],
+            'windows.*.effective_from' => ['nullable', 'date_format:Y-m-d'],
+            'windows.*.effective_to' => ['nullable', 'date_format:Y-m-d', 'after:windows.*.effective_from'],
+        ]);
+
+        foreach ($validated['windows'] as $index => $window) {
+            foreach (array_slice($validated['windows'], $index + 1) as $otherWindow) {
+                if ((int) $window['day_of_week'] === (int) $otherWindow['day_of_week']
+                    && $window['starts_at'] < $otherWindow['ends_at']
+                    && $window['ends_at'] > $otherWindow['starts_at']) {
+                    throw ValidationException::withMessages(['windows' => ['Availability windows on the same weekday cannot overlap.']]);
+                }
+            }
+        }
+
+        DB::transaction(function () use ($clinicianId, $validated): void {
+            DB::table('clinician_profiles')->where('user_id', $clinicianId)->lockForUpdate()->first();
+            $hasFutureBooking = DB::table('consultations')
+                ->where('clinician_id', $clinicianId)
+                ->whereNotNull('starts_at')
+                ->where('starts_at', '>', now())
+                ->whereNotIn('state', ['cancelled', 'declined', 'timed_out', 'no_show', 'expired'])
+                ->exists();
+            $hasActiveHold = DB::table('slot_holds')
+                ->where('clinician_id', $clinicianId)
+                ->where('state', 'held')
+                ->where('expires_at', '>', now())
+                ->exists();
+
+            if ($hasFutureBooking || $hasActiveHold) {
+                throw ValidationException::withMessages(['windows' => ['Availability cannot be replaced while future consultations or active slot holds exist.']]);
+            }
+
+            DB::table('availability_windows')->where('clinician_id', $clinicianId)->delete();
+            foreach ($validated['windows'] as $window) {
+                DB::table('availability_windows')->insert([
+                    'clinician_id' => $clinicianId,
+                    'day_of_week' => $window['day_of_week'],
+                    'starts_at' => $window['starts_at'].':00',
+                    'ends_at' => $window['ends_at'].':00',
+                    'timezone' => $window['timezone'],
+                    'accepts_immediate' => false,
+                    'max_concurrent_bookings' => $window['max_concurrent_bookings'] ?? 1,
+                    'effective_from' => $window['effective_from'] ?? null,
+                    'effective_to' => $window['effective_to'] ?? null,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+        });
+
+        return response()->json(['message' => 'Weekly availability saved.', 'data' => $validated['windows']]);
+    }
+
+    /** Hold a currently open slot for ten minutes while the patient submits their request. */
+    public function holdSlot(Request $request): JsonResponse
+    {
+        $patientId = (int) $request->user()->id;
+        if (! $this->isPatient($patientId)) {
+            return response()->json(['message' => 'This account does not have the Patient role.'], 403);
+        }
+
+        $validated = $request->validate([
+            'clinician_id' => ['required', 'integer', 'exists:clinician_profiles,user_id'],
+            'service_tier_id' => ['required', 'integer', 'exists:service_tiers,id'],
+            'starts_at' => ['required', 'date'],
+            'timezone' => ['required', 'timezone'],
+        ]);
+
+        $localStart = Carbon::parse($validated['starts_at'], $validated['timezone']);
+        $startsAt = $localStart->copy()->utc()->toDateTimeString();
+
+        $hold = DB::transaction(function () use ($validated, $patientId, $localStart, $startsAt): array|JsonResponse {
+            $clinicianId = (int) $validated['clinician_id'];
+            DB::table('clinician_profiles')->where('user_id', $clinicianId)->lockForUpdate()->first();
+
+            if (! $this->doctorCanTakeTier($clinicianId, (int) $validated['service_tier_id'])) {
+                return response()->json(['message' => 'This doctor is not eligible for the selected service tier.'], 422);
+            }
+
+            $offeredSlots = $this->availableSlots($clinicianId, (int) $validated['service_tier_id'], $localStart->toDateString());
+            $isOfferedSlot = collect($offeredSlots)->contains(fn (array $slot): bool => $slot['starts_at'] === $localStart->copy()->utc()->toIso8601String()
+                && $slot['timezone'] === $validated['timezone'],
+            );
+            if (! $isOfferedSlot || ! $this->slotIsAvailable($clinicianId, (int) $validated['service_tier_id'], $localStart, $validated['timezone'])) {
+                return response()->json(['message' => 'That appointment time is no longer available. Refresh the slot list and choose another time.'], 409);
+            }
+
+            $duration = (int) DB::table('service_tiers')->where('id', $validated['service_tier_id'])->value('consultation_duration_minutes');
+            $end = $localStart->copy()->addMinutes($duration);
+            $endsAt = $end->copy()->utc()->toDateTimeString();
+            $id = DB::table('slot_holds')->insertGetId([
+                'clinician_id' => $clinicianId,
+                'patient_id' => $patientId,
+                'service_tier_id' => $validated['service_tier_id'],
+                'starts_at' => $startsAt,
+                'ends_at' => $endsAt,
+                'timezone' => $validated['timezone'],
+                'expires_at' => now()->addMinutes(10),
+                'state' => 'held',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            return ['hold' => DB::table('slot_holds')->where('id', $id)->first()];
+        });
+
+        if ($hold instanceof JsonResponse) {
+            return $hold;
+        }
+
+        return response()->json(['data' => $hold['hold']], 201);
+    }
+
+    /** Release a slot hold owned by the signed-in patient. */
+    public function releaseSlot(Request $request, int $slotHold): JsonResponse
+    {
+        $updated = DB::table('slot_holds')
+            ->where('id', $slotHold)
+            ->where('patient_id', $request->user()->id)
+            ->where('state', 'held')
+            ->update(['state' => 'released', 'updated_at' => now()]);
+
+        if ($updated === 0) {
+            return response()->json(['message' => 'Active slot hold not found.'], 404);
+        }
+
+        return response()->json(['message' => 'Slot hold released.']);
+    }
+
+    /** @return list<array{starts_at: string, ends_at: string, timezone: string}> */
+    private function availableSlots(int $clinicianId, int $tierId, string $date): array
+    {
+        $slots = [];
+        $duration = (int) DB::table('service_tiers')->where('id', $tierId)->value('consultation_duration_minutes');
+        if ($duration < 1) {
+            return [];
+        }
+
+        $windows = DB::table('availability_windows')
+            ->where('clinician_id', $clinicianId)
+            ->where('day_of_week', Carbon::parse($date)->dayOfWeek)
+            ->where(fn ($query) => $query->whereNull('effective_from')->orWhere('effective_from', '<=', $date))
+            ->where(fn ($query) => $query->whereNull('effective_to')->orWhere('effective_to', '>=', $date))
+            ->get();
+
+        foreach ($windows as $window) {
+            $start = Carbon::parse($date.' '.$window->starts_at, $window->timezone);
+            $windowEnd = Carbon::parse($date.' '.$window->ends_at, $window->timezone);
+            while ($start->copy()->addMinutes($duration)->lessThanOrEqualTo($windowEnd)) {
+                if ($start->copy()->utc()->greaterThan(now())
+                    && $this->slotIsAvailable($clinicianId, $tierId, $start, $window->timezone, (int) $window->max_concurrent_bookings)) {
+                    $slots[] = [
+                        'starts_at' => $start->copy()->utc()->toIso8601String(),
+                        'ends_at' => $start->copy()->addMinutes($duration)->utc()->toIso8601String(),
+                        'timezone' => $window->timezone,
+                    ];
+                }
+                $start->addMinutes($duration);
+            }
+        }
+
+        return $slots;
+    }
+
+    private function slotIsAvailable(int $clinicianId, int $tierId, Carbon $localStart, string $timezone, ?int $capacity = null): bool
+    {
+        $window = DB::table('availability_windows')
+            ->where('clinician_id', $clinicianId)
+            ->where('day_of_week', $localStart->dayOfWeek)
+            ->where('timezone', $timezone)
+            ->where('starts_at', '<=', $localStart->format('H:i:s'))
+            ->where('ends_at', '>', $localStart->format('H:i:s'))
+            ->where(fn ($query) => $query->whereNull('effective_from')->orWhere('effective_from', '<=', $localStart->toDateString()))
+            ->where(fn ($query) => $query->whereNull('effective_to')->orWhere('effective_to', '>=', $localStart->toDateString()))
+            ->first();
+
+        if (! $window) {
+            return false;
+        }
+
+        $duration = (int) DB::table('service_tiers')->where('id', $tierId)->value('consultation_duration_minutes');
+        if ($duration < 1) {
+            return false;
+        }
+
+        $startUtc = $localStart->copy()->utc();
+        $endUtc = $localStart->copy()->addMinutes($duration)->utc();
+        $windowEnd = Carbon::parse($localStart->toDateString().' '.$window->ends_at, $timezone)->utc();
+        if ($endUtc->greaterThan($windowEnd)) {
+            return false;
+        }
+
+        $exception = DB::table('availability_exceptions')
+            ->where('clinician_id', $clinicianId)
+            ->where('starts_at', '<', $endUtc->toDateTimeString())
+            ->where('ends_at', '>', $startUtc->toDateTimeString())
+            ->exists();
+        if ($exception) {
+            return false;
+        }
+
+        $capacity ??= (int) $window->max_concurrent_bookings;
+        $bookedCount = DB::table('consultations')
+            ->where('clinician_id', $clinicianId)
+            ->whereNotNull('starts_at')
+            ->where('starts_at', '<', $endUtc->toDateTimeString())
+            ->where('ends_at', '>', $startUtc->toDateTimeString())
+            ->whereNotIn('state', ['cancelled', 'declined', 'timed_out', 'no_show', 'expired'])
+            ->count();
+        $heldCount = DB::table('slot_holds')
+            ->where('clinician_id', $clinicianId)
+            ->where('state', 'held')
+            ->where('expires_at', '>', now())
+            ->where('starts_at', '<', $endUtc->toDateTimeString())
+            ->where('ends_at', '>', $startUtc->toDateTimeString())
+            ->count();
+
+        return ($bookedCount + $heldCount) < $capacity;
+    }
+
+    private function doctorCanTakeTier(int $clinicianId, int $tierId): bool
+    {
+        return $this->doctorCanManageAvailability($clinicianId)
+            && DB::table('service_tiers')->where('id', $tierId)->where('is_enabled', true)->exists()
+            && DB::table('clinician_service_tiers')
+                ->where('clinician_id', $clinicianId)
+                ->where('service_tier_id', $tierId)
+                ->where('is_active', true)
+                ->where(fn ($query) => $query->whereNull('eligible_from')->orWhere('eligible_from', '<=', now()->toDateString()))
+                ->where(fn ($query) => $query->whereNull('eligible_to')->orWhere('eligible_to', '>=', now()->toDateString()))
+                ->exists()
+            && DB::table('service_tier_specialties')
+                ->join('clinician_specialties', 'clinician_specialties.specialty_id', '=', 'service_tier_specialties.specialty_id')
+                ->where('service_tier_specialties.service_tier_id', $tierId)
+                ->where('clinician_specialties.clinician_id', $clinicianId)
+                ->exists();
+    }
+
+    private function doctorCanManageAvailability(int $clinicianId): bool
+    {
+        return DB::table('clinician_profiles')->where('user_id', $clinicianId)->where('verification_status', 'verified')->exists()
+            && DB::table('users')->where('id', $clinicianId)->where('status', 'active')->exists()
+            && $this->isClinician($clinicianId);
+    }
+
+    private function isClinician(int $userId): bool
+    {
+        return DB::table('role_assignments')->where('user_id', $userId)->where('role_id', 4)
+            ->where(fn ($query) => $query->whereNull('starts_at')->orWhere('starts_at', '<=', now()))
+            ->where(fn ($query) => $query->whereNull('ends_at')->orWhere('ends_at', '>', now()))->exists();
+    }
+
+    private function isPatient(int $userId): bool
+    {
+        return DB::table('role_assignments')->where('user_id', $userId)->where('role_id', 3)
+            ->where(fn ($query) => $query->whereNull('starts_at')->orWhere('starts_at', '<=', now()))
+            ->where(fn ($query) => $query->whereNull('ends_at')->orWhere('ends_at', '>', now()))->exists();
+    }
+}
