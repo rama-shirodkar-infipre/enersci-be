@@ -1,6 +1,6 @@
 {
     "info":  {
-                 "description":  "Full Postman collection for all 164 registered API route entries, grouped by API tag. This includes the two family-member routes missing from docs/openapi.json. Import this file into Postman and set baseUrl to the API base URL. Set token by logging in as the required role; register and login requests automatically save their returned access_token to token. Public /register creates a Patient account; admin accounts must be provisioned separately, and Clinician access is activated after admin approves clinician onboarding credentials. Public endpoints do not use bearer auth. Replace example IDs and payload values with records from your database. Some routes require preconfigured users, master data, clinician verification, active service tiers, or local/testing environment.",
+                 "description":  "Full Postman collection for all 168 registered API route entries, grouped by API tag. This includes the two family-member routes missing from docs/openapi.json and four Admin Account Provisioning requests. Import this file into Postman and set baseUrl to the API base URL. Set token by logging in as the required role; register, login and first-Admin bootstrap requests automatically save their returned access_token to token. Public /register creates a Patient account; the first Admin is created through the one-time secret-protected bootstrap request. Public endpoints do not use bearer auth. Replace example IDs and payload values with records from your database. Some routes require preconfigured users, master data, clinician verification, active service tiers, or local/testing environment.",
                  "name":  "ENERSCI ECG - Full Project API",
                  "schema":  "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
              },
@@ -166,6 +166,10 @@
                      {
                          "key":  "relationshipTypeId",
                          "value":  "1"
+                     },
+                     {
+                         "key":  "adminBootstrapToken",
+                         "value":  ""
                      }
                  ],
     "item":  [
@@ -515,6 +519,156 @@
                                                                }
                                                   },
                                       "description":  "Handled by FaqController@index. Example IDs are placeholders: use IDs returned by your GET master/list requests. Select a local file in Postman for multipart upload examples."
+                                  }
+                              ]
+                 },
+                 {
+                     "description":  "Create the first Admin with the one-time bootstrap secret. Then use the returned token to create additional Admin and Patient Coordinator accounts. Patient Coordinator uses the existing clinical_coordinator role.",
+                     "name":  "Admin Account Provisioning",
+                     "item":  [
+                                  {
+                                      "name":  "bootstrap first admin (one time)",
+                                      "request":  {
+                                                      "method":  "POST",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Accept",
+                                                                         "value":  "application/json"
+                                                                     },
+                                                                     {
+                                                                         "key":  "Content-Type",
+                                                                         "value":  "application/json"
+                                                                     },
+                                                                     {
+                                                                         "key":  "X-Admin-Bootstrap-Token",
+                                                                         "value":  "{{adminBootstrapToken}}"
+                                                                     }
+                                                                 ],
+                                                      "url":  "{{baseUrl}}/admin/bootstrap",
+                                                      "body":  {
+                                                                   "raw":  "{\r\n    \"name\":  \"Initial Admin\",\r\n    \"email\":  \"admin@example.test\",\r\n    \"password\":  \"ChangeThisPassword123!\",\r\n    \"password_confirmation\":  \"ChangeThisPassword123!\"\r\n}",
+                                                                   "options":  {
+                                                                                   "raw":  {
+                                                                                               "language":  "json"
+                                                                                           }
+                                                                               },
+                                                                   "mode":  "raw"
+                                                               },
+                                                      "auth":  {
+                                                                   "type":  "noauth"
+                                                               }
+                                                  },
+                                      "event":  [
+                                                     {
+                                                         "listen":  "test",
+                                                         "script":  {
+                                                                        "type":  "text/javascript",
+                                                                        "exec":  [
+                                                                                    "const body = pm.response.json();",
+                                                                                    "if (body.data?.access_token) pm.collectionVariables.set(\"token\", body.data.access_token);"
+                                                                                ]
+                                                                    }
+                                                     }
+                                                 ],
+                                      "description":  "Requires ADMIN_BOOTSTRAP_TOKEN configured on the server and no Admin account linked to an admin role assignment. Enter the same secret in the adminBootstrapToken collection variable. Removes the need to copy the returned API token manually. Remove the server bootstrap secret after first success."
+                                  },
+                                  {
+                                      "name":  "create another admin",
+                                      "request":  {
+                                                      "method":  "POST",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Accept",
+                                                                         "value":  "application/json"
+                                                                     },
+                                                                     {
+                                                                         "key":  "Content-Type",
+                                                                         "value":  "application/json"
+                                                                     }
+                                                                 ],
+                                                      "url":  "{{baseUrl}}/admin/admins",
+                                                      "body":  {
+                                                                   "raw":  "{\r\n    \"name\":  \"Second Admin\",\r\n    \"email\":  \"second.admin@example.test\",\r\n    \"password\":  \"ChangeThisPassword123!\",\r\n    \"password_confirmation\":  \"ChangeThisPassword123!\"\r\n}",
+                                                                   "options":  {
+                                                                                   "raw":  {
+                                                                                               "language":  "json"
+                                                                                           }
+                                                                               },
+                                                                   "mode":  "raw"
+                                                               },
+                                                      "auth":  {
+                                                                   "bearer":  [
+                                                                                  {
+                                                                                      "key":  "token",
+                                                                                      "type":  "string",
+                                                                                      "value":  "{{token}}"
+                                                                                  }
+                                                                              ],
+                                                                   "type":  "bearer"
+                                                               }
+                                                  },
+                                      "description":  "Requires a bearer token from an existing Admin account."
+                                  },
+                                  {
+                                      "name":  "create patient coordinator",
+                                      "request":  {
+                                                      "method":  "POST",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Accept",
+                                                                         "value":  "application/json"
+                                                                     },
+                                                                     {
+                                                                         "key":  "Content-Type",
+                                                                         "value":  "application/json"
+                                                                     }
+                                                                 ],
+                                                      "url":  "{{baseUrl}}/admin/coordinators",
+                                                      "body":  {
+                                                                   "raw":  "{\r\n    \"name\":  \"Patient Coordinator\",\r\n    \"email\":  \"coordinator@example.test\",\r\n    \"password\":  \"ChangeThisPassword123!\",\r\n    \"password_confirmation\":  \"ChangeThisPassword123!\"\r\n}",
+                                                                   "options":  {
+                                                                                   "raw":  {
+                                                                                               "language":  "json"
+                                                                                           }
+                                                                               },
+                                                                   "mode":  "raw"
+                                                               },
+                                                      "auth":  {
+                                                                   "bearer":  [
+                                                                                  {
+                                                                                      "key":  "token",
+                                                                                      "type":  "string",
+                                                                                      "value":  "{{token}}"
+                                                                                  }
+                                                                              ],
+                                                                   "type":  "bearer"
+                                                               }
+                                                  },
+                                      "description":  "Requires an Admin bearer token. Assigns the existing clinical_coordinator role."
+                                  },
+                                  {
+                                      "name":  "list active roles",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Accept",
+                                                                         "value":  "application/json"
+                                                                     }
+                                                                 ],
+                                                      "url":  "{{baseUrl}}/admin/roles",
+                                                      "auth":  {
+                                                                   "bearer":  [
+                                                                                  {
+                                                                                      "key":  "token",
+                                                                                      "type":  "string",
+                                                                                      "value":  "{{token}}"
+                                                                                  }
+                                                                              ],
+                                                                   "type":  "bearer"
+                                                               }
+                                                  },
+                                      "description":  "Admin-only. Lists existing active roles; it does not create role definitions."
                                   }
                               ]
                  },
@@ -1084,7 +1238,7 @@
                                                                  ],
                                                       "url":  "{{baseUrl}}/me/availability",
                                                       "body":  {
-                                                                   "raw":  "{\r\n    \"windows\":  [\r\n                    {\r\n                        \"max_concurrent_bookings\":  1,\r\n                        \"day_of_week\":  1,\r\n                        \"starts_at\":  \"09:00\",\r\n                        \"timezone\":  \"Africa/Dar_es_Salaam\",\r\n                        \"ends_at\":  \"12:00\"\r\n                    }\r\n                ]\r\n}",
+                                                                   "raw":  "{\r\n    \"windows\":  [\r\n                    {\r\n                        \"max_concurrent_bookings\":  1,\r\n                        \"day_of_week\":  1,\r\n                        \"starts_at\":  \"09:00\",\r\n                        \"timezone\":  \"Asia/Kolkata\",\r\n                        \"ends_at\":  \"12:00\"\r\n                    }\r\n                ]\r\n}",
                                                                    "options":  {
                                                                                    "raw":  {
                                                                                                "language":  "json"
@@ -1121,7 +1275,7 @@
                                                                  ],
                                                       "url":  "{{baseUrl}}/me/slot-holds",
                                                       "body":  {
-                                                                   "raw":  "{\r\n    \"clinician_id\":  2,\r\n    \"starts_at\":  \"2026-12-08T10:00:00+03:00\",\r\n    \"timezone\":  \"Africa/Dar_es_Salaam\",\r\n    \"service_tier_id\":  1\r\n}",
+                                                                   "raw":  "{\r\n    \"clinician_id\":  2,\r\n    \"starts_at\":  \"2026-12-08T10:00:00+05:30\",\r\n    \"timezone\":  \"Asia/Kolkata\",\r\n    \"service_tier_id\":  1\r\n}",
                                                                    "options":  {
                                                                                    "raw":  {
                                                                                                "language":  "json"
@@ -2353,7 +2507,7 @@
                                                                  ],
                                                       "url":  "{{baseUrl}}/admin/facilities",
                                                       "body":  {
-                                                                   "raw":  "{\r\n    \"district_id\":  1,\r\n    \"name\":  \"Demo Cardiac Centre\",\r\n    \"type_id\":  1,\r\n    \"region_id\":  1,\r\n    \"address\":  \"Dar es Salaam\",\r\n    \"timezone\":  \"Africa/Dar_es_Salaam\",\r\n    \"accepting_patients\":  true\r\n}",
+                                                                   "raw":  "{\r\n    \"district_id\":  1,\r\n    \"name\":  \"Demo Cardiac Centre\",\r\n    \"type_id\":  1,\r\n    \"region_id\":  1,\r\n    \"address\":  \"Dar es Salaam\",\r\n    \"timezone\":  \"Asia/Kolkata\",\r\n    \"accepting_patients\":  true\r\n}",
                                                                    "options":  {
                                                                                    "raw":  {
                                                                                                "language":  "json"

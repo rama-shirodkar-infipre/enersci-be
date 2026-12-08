@@ -130,7 +130,7 @@ class ConsultationSchedulingController extends Controller
             $hasFutureBooking = DB::table('consultations')
                 ->where('clinician_id', $clinicianId)
                 ->whereNotNull('starts_at')
-                ->where('starts_at', '>', now())
+                ->where('starts_at', '>', now()->utc()->toDateTimeString())
                 ->whereNotIn('state', ['cancelled', 'declined', 'timed_out', 'no_show', 'expired'])
                 ->exists();
             $hasActiveHold = DB::table('slot_holds')

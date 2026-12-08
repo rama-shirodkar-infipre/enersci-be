@@ -102,7 +102,7 @@ class EmergencyFacilityDemoSeeder extends Seeder
                 'type_id' => $hospitalTypeId,
                 'district_id' => null,
                 'address' => 'Local test data only',
-                'timezone' => 'Africa/Dar_es_Salaam',
+                'timezone' => 'Asia/Kolkata',
                 'verified_at' => $now,
                 'accepting_patients' => true,
                 'is_active' => true,

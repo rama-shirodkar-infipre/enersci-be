@@ -136,7 +136,7 @@ class FacilityController extends Controller
                 'address' => $validated['address'] ?? null,
                 'latitude' => $validated['latitude'] ?? null,
                 'longitude' => $validated['longitude'] ?? null,
-                'timezone' => $validated['timezone'] ?? 'Africa/Dar_es_Salaam',
+                'timezone' => $validated['timezone'] ?? 'Asia/Kolkata',
                 'verified_at' => null,
                 'accepting_patients' => $validated['accepting_patients'] ?? false,
                 'is_active' => true,

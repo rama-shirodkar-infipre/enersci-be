@@ -36,7 +36,7 @@
     { "key": "serviceModeId", "value": "1" },
     { "key": "appointmentDate", "value": "" },
     { "key": "appointmentStartsAt", "value": "" },
-    { "key": "appointmentTimezone", "value": "Africa/Dar_es_Salaam" },
+    { "key": "appointmentTimezone", "value": "Asia/Kolkata" },
     { "key": "slotHoldId", "value": "" },
     { "key": "consultationId", "value": "" },
     { "key": "consultationVersion", "value": "1" },

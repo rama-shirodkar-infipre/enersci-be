@@ -121,7 +121,7 @@ class ConsultationDemoSeeder extends Seeder
                 ],
                 [
                     'ends_at' => '17:00:00',
-                    'timezone' => 'Africa/Dar_es_Salaam',
+                    'timezone' => 'Asia/Kolkata',
                     'accepts_immediate' => false,
                     'max_concurrent_bookings' => 1,
                     'effective_from' => $now->toDateString(),
