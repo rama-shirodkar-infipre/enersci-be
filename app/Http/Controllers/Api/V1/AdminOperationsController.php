@@ -1,0 +1,304 @@
+<?php
+
+namespace App\Http\Controllers\Api\V1;
+
+use App\Http\Controllers\Controller;
+use App\Models\User;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+
+class AdminOperationsController extends Controller
+{
+    public function clinicians(Request $request): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $filters = $request->validate(['status' => ['sometimes', Rule::in(['unverified', 'pending', 'verified', 'rejected'])], 'search' => ['sometimes', 'string', 'max:120']]);
+        $query = DB::table('clinician_profiles')->join('users', 'users.id', '=', 'clinician_profiles.user_id')
+            ->whereExists(fn (Builder $q) => $q->selectRaw('1')->from('role_assignments')->whereColumn('role_assignments.user_id', 'users.id')->where('role_assignments.role_id', 4)->where(fn (Builder $a) => $a->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now()))->where(fn (Builder $a) => $a->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now())))
+            ->when(isset($filters['status']), fn (Builder $q) => $q->where('clinician_profiles.verification_status', $filters['status']))
+            ->when(isset($filters['search']), fn (Builder $q) => $q->where(fn (Builder $s) => $s->where('users.name', 'like', '%'.$filters['search'].'%')->orWhere('users.email', 'like', '%'.$filters['search'].'%')->orWhere('clinician_profiles.public_name', 'like', '%'.$filters['search'].'%')))
+            ->select('users.id', 'users.name', 'users.email', 'users.phone', 'users.status as account_status', 'clinician_profiles.public_name', 'clinician_profiles.professional_title', 'clinician_profiles.region_id', 'clinician_profiles.verification_status', 'clinician_profiles.created_at');
+
+        return response()->json($query->orderBy('users.name')->paginate(20));
+    }
+
+    public function clinician(Request $request, int $clinician): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $profile = DB::table('clinician_profiles')->join('users', 'users.id', '=', 'clinician_profiles.user_id')->where('clinician_profiles.user_id', $clinician)->select('users.id', 'users.name', 'users.email', 'users.phone', 'users.status as account_status', 'clinician_profiles.*')->first();
+        if (! $profile) {
+            return response()->json(['message' => 'Clinician profile not found.'], 404);
+        }
+        $profile->specialties = DB::table('clinician_specialties')->join('specialties', 'specialties.id', '=', 'clinician_specialties.specialty_id')->where('clinician_id', $clinician)->get(['specialties.id', 'specialties.code', 'specialties.name']);
+        $profile->languages = DB::table('clinician_languages')->join('languages', 'languages.id', '=', 'clinician_languages.language_id')->where('clinician_id', $clinician)->get(['languages.id', 'languages.code', 'languages.name']);
+        $profile->service_tiers = DB::table('clinician_service_tiers')->join('service_tiers', 'service_tiers.id', '=', 'clinician_service_tiers.service_tier_id')->where('clinician_id', $clinician)->get(['service_tiers.id', 'service_tiers.code', 'service_tiers.name', 'clinician_service_tiers.eligible_from', 'clinician_service_tiers.eligible_to', 'clinician_service_tiers.is_active']);
+        $profile->credentials = DB::table('clinician_credentials')->where('clinician_id', $clinician)->orderByDesc('created_at')->get(['id', 'issuer', 'registration_number', 'document_type', 'issued_at', 'expires_at', 'state', 'created_at']);
+        $profile->facilities = DB::table('clinician_facility_affiliations')->join('facilities', 'facilities.id', '=', 'clinician_facility_affiliations.facility_id')->where('clinician_id', $clinician)->get(['facilities.id', 'facilities.name', 'clinician_facility_affiliations.starts_at', 'clinician_facility_affiliations.ends_at']);
+
+        return response()->json(['data' => $profile]);
+    }
+
+    public function reports(Request $request): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $filters = $request->validate(['patient_id' => ['sometimes', 'integer', 'exists:patient_profiles,user_id'], 'status' => ['sometimes', 'string', 'max:30']]);
+        $query = DB::table('clinical_reports')->join('consultations', 'consultations.id', '=', 'clinical_reports.consultation_id')->join('users as patients', 'patients.id', '=', 'consultations.patient_id')->leftJoin('users as clinicians', 'clinicians.id', '=', 'consultations.clinician_id')->leftJoin('clinical_report_versions', function ($join): void {
+            $join->on('clinical_report_versions.report_id', '=', 'clinical_reports.id')->on('clinical_report_versions.version_number', '=', 'clinical_reports.current_version');
+        })
+            ->when(isset($filters['patient_id']), fn (Builder $q) => $q->where('consultations.patient_id', $filters['patient_id']))->when(isset($filters['status']), fn (Builder $q) => $q->where('clinical_reports.state', $filters['status']))
+            ->select('clinical_reports.id', 'clinical_reports.consultation_id', 'clinical_reports.current_version', 'clinical_reports.state', 'clinical_reports.created_at', 'clinical_reports.updated_at', 'consultations.patient_id', 'patients.name as patient_name', 'consultations.clinician_id', 'clinicians.name as clinician_name', 'consultations.state as consultation_state', 'consultations.starts_at', 'clinical_report_versions.content', 'clinical_report_versions.author_id', 'clinical_report_versions.signed_at', 'clinical_report_versions.released_at', 'clinical_report_versions.created_at as version_created_at');
+
+        return response()->json($query->orderByDesc('clinical_reports.updated_at')->paginate(20));
+    }
+
+    public function users(Request $request): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $f = $request->validate(['search' => ['sometimes', 'string', 'max:120'], 'status' => ['sometimes', 'string', 'max:30'], 'role_id' => ['sometimes', 'integer', 'exists:roles,id']]);
+        $q = DB::table('users')->when(isset($f['search']), fn (Builder $q) => $q->where(fn (Builder $s) => $s->where('name', 'like', '%'.$f['search'].'%')->orWhere('email', 'like', '%'.$f['search'].'%')->orWhere('phone', 'like', '%'.$f['search'].'%')))->when(isset($f['status']), fn (Builder $q) => $q->where('status', $f['status']))->when(isset($f['role_id']), fn (Builder $q) => $q->whereExists(fn (Builder $a) => $a->selectRaw('1')->from('role_assignments')->whereColumn('role_assignments.user_id', 'users.id')->where('role_assignments.role_id', $f['role_id'])->where(fn (Builder $active) => $active->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now()))))->select('id', 'name', 'email', 'phone', 'status', 'preferred_locale_id', 'created_at');
+
+        return response()->json($q->orderBy('name')->paginate(20)->through(fn (object $u): array => $this->userData($u)));
+    }
+
+    public function storeUser(Request $request): JsonResponse
+    {
+        $adminId = (int) $request->user()->id;
+        if (! $this->isAdmin($adminId)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $v = $request->validate(['name' => ['required', 'string', 'min:2', 'max:120'], 'email' => ['nullable', 'required_without:phone', 'email', 'max:255', 'unique:users,email'], 'phone' => ['nullable', 'required_without:email', 'string', 'max:25', 'unique:users,phone'], 'password' => ['required', 'string', 'min:12', 'confirmed'], 'role_ids' => ['required', 'array', 'min:1'], 'role_ids.*' => ['integer', 'distinct', 'exists:roles,id']]);
+        $user = DB::transaction(function () use ($v, $adminId, $request): User {
+            $user = User::query()->create(['name' => $v['name'], 'email' => $v['email'] ?? null, 'phone' => $v['phone'] ?? null, 'password' => $v['password'], 'status' => 'active']);
+            foreach ($v['role_ids'] as $roleId) {
+                DB::table('role_assignments')->insert(['user_id' => $user->id, 'role_id' => $roleId, 'assigned_by' => $adminId, 'starts_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+            }
+            $this->audit($adminId, 'admin.user_created', 'user', (string) $user->id, ['role_ids' => $v['role_ids']], $request);
+
+            return $user;
+        });
+
+        return response()->json(['data' => $this->userData($user)], 201);
+    }
+
+    public function updateUser(Request $request, int $user): JsonResponse
+    {
+        $adminId = (int) $request->user()->id;
+        if (! $this->isAdmin($adminId)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $record = User::query()->find($user);
+        if (! $record) {
+            return response()->json(['message' => 'User not found.'], 404);
+        }
+        $v = $request->validate(['name' => ['sometimes', 'required', 'string', 'min:2', 'max:120'], 'email' => ['sometimes', 'nullable', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user)], 'phone' => ['sometimes', 'nullable', 'string', 'max:25', Rule::unique('users', 'phone')->ignore($user)], 'status' => ['sometimes', 'required', Rule::in(['active', 'inactive', 'suspended'])], 'role_ids' => ['sometimes', 'array'], 'role_ids.*' => ['integer', 'distinct', 'exists:roles,id']]);
+        if ($user === $adminId && isset($v['status']) && $v['status'] !== 'active') {
+            return response()->json(['message' => 'You cannot deactivate your own account.'], 422);
+        }
+        DB::transaction(function () use ($record, $v, $adminId, $request, $user): void {
+            $record->fill(array_intersect_key($v, array_flip(['name', 'email', 'phone', 'status'])))->save();
+            if (array_key_exists('role_ids', $v)) {
+                DB::table('role_assignments')->where('user_id', $user)->where(fn (Builder $q) => $q->whereNull('ends_at')->orWhere('ends_at', '>', now()))->update(['ends_at' => now(), 'updated_at' => now()]);
+                foreach ($v['role_ids'] as $roleId) {
+                    DB::table('role_assignments')->insert(['user_id' => $user, 'role_id' => $roleId, 'assigned_by' => $adminId, 'starts_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+                }
+            }
+            $this->audit($adminId, 'admin.user_updated', 'user', (string) $user, ['fields' => array_keys($v)], $request);
+        });
+
+        return response()->json(['data' => $this->userData($record->fresh())]);
+    }
+
+    public function permissions(Request $request): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $roles = DB::table('roles')->where('is_active', true)->orderBy('name')->get(['id', 'code', 'name', 'description'])->map(fn (object $r): array => ['id' => (int) $r->id, 'code' => $r->code, 'name' => $r->name, 'description' => $r->description, 'permissions' => DB::table('role_permissions')->join('permissions', 'permissions.id', '=', 'role_permissions.permission_id')->where('role_permissions.role_id', $r->id)->orderBy('permissions.name')->get(['permissions.id', 'permissions.code', 'permissions.name', 'permissions.description'])]);
+
+        return response()->json(['data' => ['permissions' => DB::table('permissions')->orderBy('name')->get(['id', 'code', 'name', 'description']), 'roles' => $roles]]);
+    }
+
+    public function updateRolePermissions(Request $request, int $role): JsonResponse
+    {
+        $adminId = (int) $request->user()->id;
+        if (! $this->isAdmin($adminId)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $v = $request->validate(['permission_ids' => ['required', 'array'], 'permission_ids.*' => ['integer', 'distinct', 'exists:permissions,id']]);
+        if (! DB::table('roles')->where('id', $role)->where('is_active', true)->exists()) {
+            return response()->json(['message' => 'Active role not found.'], 404);
+        }
+        DB::transaction(function () use ($role, $v, $adminId, $request): void {
+            DB::table('role_permissions')->where('role_id', $role)->delete();
+            foreach ($v['permission_ids'] as $id) {
+                DB::table('role_permissions')->insert(['role_id' => $role, 'permission_id' => $id, 'created_at' => now()]);
+            }
+            $this->audit($adminId, 'admin.role_permissions_updated', 'role', (string) $role, ['permission_ids' => $v['permission_ids']], $request);
+        });
+
+        return response()->json(['message' => 'Role permissions updated.']);
+    }
+
+    public function auditEvents(Request $request): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $f = $request->validate(['actor_id' => ['sometimes', 'integer'], 'action' => ['sometimes', 'string', 'max:120'], 'resource_type' => ['sometimes', 'string', 'max:100'], 'resource_id' => ['sometimes', 'string', 'max:80'], 'from' => ['sometimes', 'date'], 'to' => ['sometimes', 'date', 'after_or_equal:from']]);
+        $q = DB::table('audit_events')->leftJoin('users', 'users.id', '=', 'audit_events.actor_id')->when(isset($f['actor_id']), fn (Builder $q) => $q->where('audit_events.actor_id', $f['actor_id']))->when(isset($f['action']), fn (Builder $q) => $q->where('audit_events.action', $f['action']))->when(isset($f['resource_type']), fn (Builder $q) => $q->where('audit_events.resource_type', $f['resource_type']))->when(isset($f['resource_id']), fn (Builder $q) => $q->where('audit_events.resource_id', $f['resource_id']))->when(isset($f['from']), fn (Builder $q) => $q->where('audit_events.created_at', '>=', $f['from']))->when(isset($f['to']), fn (Builder $q) => $q->where('audit_events.created_at', '<=', $f['to']))->select('audit_events.*', 'users.name as actor_name', 'users.email as actor_email');
+
+        return response()->json($q->orderByDesc('audit_events.created_at')->paginate(50));
+    }
+
+    public function settings(Request $request): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $f = $request->validate(['scope_type' => ['sometimes', 'string', 'max:40'], 'scope_id' => ['sometimes', 'integer'], 'setting_key' => ['sometimes', 'string', 'max:120']]);
+
+        return response()->json(DB::table('business_settings')->when(isset($f['scope_type']), fn (Builder $q) => $q->where('scope_type', $f['scope_type']))->when(isset($f['scope_id']), fn (Builder $q) => $q->where('scope_id', $f['scope_id']))->when(isset($f['setting_key']), fn (Builder $q) => $q->where('setting_key', $f['setting_key']))->orderBy('scope_type')->orderBy('scope_id')->orderBy('setting_key')->paginate(50));
+    }
+
+    public function saveSetting(Request $request): JsonResponse
+    {
+        $adminId = (int) $request->user()->id;
+        if (! $this->isAdmin($adminId)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $v = $request->validate(['scope_type' => ['required', 'string', 'max:40'], 'scope_id' => ['nullable', 'integer'], 'setting_key' => ['required', 'string', 'max:120'], 'setting_value' => ['required'], 'effective_from' => ['nullable', 'date'], 'effective_to' => ['nullable', 'date', 'after_or_equal:effective_from'], 'reason' => ['required', 'string', 'max:500']]);
+        $value = json_encode($v['setting_value'], JSON_THROW_ON_ERROR);
+        $id = DB::transaction(function () use ($v, $adminId, $value): int {
+            $currentQuery = DB::table('business_settings')->where('scope_type', $v['scope_type'])->where('setting_key', $v['setting_key']);
+            if (isset($v['scope_id'])) {
+                $currentQuery->where('scope_id', $v['scope_id']);
+            } else {
+                $currentQuery->whereNull('scope_id');
+            }
+            $current = $currentQuery->where(fn (Builder $query) => $query->whereNull('effective_to')->orWhere('effective_to', '>', now()))->orderByDesc('version')->lockForUpdate()->first();
+            $now = now();
+            if ($current) {
+                DB::table('business_settings')->where('id', $current->id)->update(['effective_to' => $v['effective_from'] ?? $now, 'updated_at' => $now]);
+            }
+
+            return DB::table('business_settings')->insertGetId(['scope_type' => $v['scope_type'], 'scope_id' => $v['scope_id'] ?? null, 'setting_key' => $v['setting_key'], 'setting_value' => $value, 'version' => ((int) ($current->version ?? 0)) + 1, 'effective_from' => $v['effective_from'] ?? $now, 'effective_to' => $v['effective_to'] ?? null, 'changed_by' => $adminId, 'reason' => $v['reason'], 'created_at' => $now, 'updated_at' => $now]);
+        });
+        $this->audit($adminId, 'admin.setting_created', 'business_setting', (string) $id, ['scope_type' => $v['scope_type'], 'setting_key' => $v['setting_key']], $request);
+
+        return response()->json(['data' => DB::table('business_settings')->where('id', $id)->first()], 201);
+    }
+
+    public function integrations(Request $request): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $page = DB::table('integration_configs')->orderBy('provider_code')->orderBy('environment')->paginate(30);
+
+        return response()->json($page->through(function (object $c): array {
+            $c->secret_configured = (bool) $c->secret_reference;
+            unset($c->secret_reference);
+            $c->latest_test = DB::table('integration_test_results')->where('integration_config_id', $c->id)->orderByDesc('tested_at')->first(['state', 'message', 'tested_at']);
+
+            return (array) $c;
+        }));
+    }
+
+    public function saveIntegration(Request $request, ?int $integration = null): JsonResponse
+    {
+        $adminId = (int) $request->user()->id;
+        if (! $this->isAdmin($adminId)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $required = $request->isMethod('post') ? 'required' : 'sometimes|required';
+        $v = $request->validate(['provider_code' => [$required, 'string', 'max:60'], 'environment' => [$required, 'string', 'max:20'], 'capabilities' => ['sometimes', 'nullable', 'array'], 'endpoint_url' => ['sometimes', 'nullable', 'url', 'max:500'], 'secret_reference' => ['sometimes', 'nullable', 'string', 'max:255'], 'timeout_seconds' => ['sometimes', 'integer', 'min:1', 'max:600'], 'retry_policy' => ['sometimes', 'nullable', 'array'], 'is_enabled' => ['sometimes', 'boolean']]);
+        $providerCode = $v['provider_code'] ?? DB::table('integration_configs')->where('id', $integration)->value('provider_code');
+        $environment = $v['environment'] ?? DB::table('integration_configs')->where('id', $integration)->value('environment');
+        $duplicate = DB::table('integration_configs')->where('provider_code', $providerCode)->where('environment', $environment)->when($integration !== null, fn (Builder $query) => $query->where('id', '<>', $integration))->exists();
+        if ($duplicate) {
+            return response()->json(['message' => 'An integration already exists for this provider and environment.'], 422);
+        }
+        $now = now();
+        $values = ['updated_by' => $adminId, 'updated_at' => $now];
+        foreach (['provider_code', 'environment', 'endpoint_url', 'timeout_seconds', 'is_enabled', 'secret_reference'] as $field) {
+            if (array_key_exists($field, $v)) {
+                $values[$field] = $v[$field];
+            }
+        }
+        if (array_key_exists('capabilities', $v)) {
+            $values['capabilities'] = $v['capabilities'] === null ? null : json_encode($v['capabilities'], JSON_THROW_ON_ERROR);
+        }
+        if (array_key_exists('retry_policy', $v)) {
+            $values['retry_policy'] = $v['retry_policy'] === null ? null : json_encode($v['retry_policy'], JSON_THROW_ON_ERROR);
+        }
+        if ($integration === null) {
+            $values += ['timeout_seconds' => 20, 'is_enabled' => false, 'created_at' => $now];
+            $integration = DB::table('integration_configs')->insertGetId($values);
+        } else {
+            $updated = DB::table('integration_configs')->where('id', $integration)->update($values);
+            if ($updated === 0 && ! DB::table('integration_configs')->where('id', $integration)->exists()) {
+                return response()->json(['message' => 'Integration configuration not found.'], 404);
+            }
+        }
+        $auditConfig = DB::table('integration_configs')->where('id', $integration)->first(['provider_code', 'environment']);
+        $this->audit($adminId, 'admin.integration_config_updated', 'integration_config', (string) $integration, ['provider_code' => $auditConfig->provider_code, 'environment' => $auditConfig->environment], $request);
+        $config = DB::table('integration_configs')->where('id', $integration)->first();
+        $config->secret_configured = (bool) $config->secret_reference;
+        unset($config->secret_reference);
+
+        return response()->json(['data' => $config], $request->isMethod('post') ? 201 : 200);
+    }
+
+    public function testIntegration(Request $request, int $integration): JsonResponse
+    {
+        $adminId = (int) $request->user()->id;
+        if (! $this->isAdmin($adminId)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $c = DB::table('integration_configs')->where('id', $integration)->first();
+        if (! $c) {
+            return response()->json(['message' => 'Integration configuration not found.'], 404);
+        }
+        $missing = [];
+        if (! $c->endpoint_url) {
+            $missing[] = 'endpoint_url';
+        } if (! $c->secret_reference) {
+            $missing[] = 'secret_reference';
+        }
+        $state = $missing === [] ? 'configured' : 'failed';
+        $message = $missing === [] ? 'Configuration fields are present. No external provider connection was attempted.' : 'Missing configuration: '.implode(', ', $missing).'.';
+        $id = DB::table('integration_test_results')->insertGetId(['integration_config_id' => $integration, 'state' => $state, 'message' => $message, 'tested_by' => $adminId, 'tested_at' => now()]);
+        $this->audit($adminId, 'admin.integration_config_checked', 'integration_config', (string) $integration, ['state' => $state], $request);
+
+        return response()->json(['data' => DB::table('integration_test_results')->where('id', $id)->first()]);
+    }
+
+    private function userData(object $user): array
+    {
+        $id = (int) $user->id;
+
+        return ['id' => $id, 'name' => $user->name, 'email' => $user->email, 'phone' => $user->phone, 'status' => $user->status, 'preferred_locale_id' => $user->preferred_locale_id ?? null, 'created_at' => $user->created_at, 'roles' => DB::table('role_assignments')->join('roles', 'roles.id', '=', 'role_assignments.role_id')->where('role_assignments.user_id', $id)->where(fn (Builder $q) => $q->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now()))->where(fn (Builder $q) => $q->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now()))->orderBy('roles.name')->get(['roles.id', 'roles.code', 'roles.name'])];
+    }
+
+    /** @param array<string, mixed> $details */
+    private function audit(int $actorId, string $action, string $type, string $resourceId, array $details, Request $request): void
+    {
+        DB::table('audit_events')->insert(['actor_id' => $actorId, 'action' => $action, 'resource_type' => $type, 'resource_id' => $resourceId, 'ip_address' => $request->ip(), 'trace_id' => $request->header('X-Trace-Id'), 'details' => json_encode($details, JSON_THROW_ON_ERROR), 'created_at' => now()]);
+    }
+
+    private function isAdmin(int $userId): bool
+    {
+        return DB::table('role_assignments')->where('user_id', $userId)->where('role_id', 2)->where(fn (Builder $q) => $q->whereNull('starts_at')->orWhere('starts_at', '<=', now()))->where(fn (Builder $q) => $q->whereNull('ends_at')->orWhere('ends_at', '>', now()))->exists();
+    }
+}
