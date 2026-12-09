@@ -4,6 +4,7 @@ namespace Database\Seeders;
 
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 
 class AdminApiDemoSeeder extends Seeder
 {
@@ -24,6 +25,61 @@ class AdminApiDemoSeeder extends Seeder
             ['user_id' => $patientId],
             ['birth_date' => '1990-06-12', 'gender' => 'Female', 'blood_group' => 'O+', 'address' => 'Local demo address for API testing.', 'identity_status' => 'verified', 'profile_version' => 2, 'updated_at' => $now],
         );
+
+        foreach ([
+            [
+                'issuer' => 'Demo Cardiac Centre',
+                'registration_number' => 'DEMO-EXP-008',
+                'document_type' => 'experience_certificate',
+                'issued_at' => '2024-03-01',
+                'file_name' => 'demo-experience-certificate.txt',
+                'file_content' => 'DEMO ONLY - Sample cardiology experience certificate for local API testing.',
+            ],
+            [
+                'issuer' => 'Demo Medical Board',
+                'registration_number' => 'DEMO-SPEC-008',
+                'document_type' => 'specialty_certificate',
+                'issued_at' => '2023-08-15',
+                'file_name' => 'demo-specialty-certificate.txt',
+                'file_content' => 'DEMO ONLY - Sample cardiology specialty certificate for local API testing.',
+            ],
+        ] as $demoCredential) {
+            $credentialPath = 'demo/clinicians/'.$clinicianId.'/'.$demoCredential['file_name'];
+            Storage::disk('local')->put($credentialPath, $demoCredential['file_content']);
+            DB::table('clinician_credentials')->updateOrInsert(
+                ['issuer' => $demoCredential['issuer'], 'registration_number' => $demoCredential['registration_number']],
+                ['clinician_id' => $clinicianId, 'document_type' => $demoCredential['document_type'], 'issued_at' => $demoCredential['issued_at'], 'expires_at' => null, 'current_revision' => 1, 'state' => 'approved', 'created_at' => $now, 'updated_at' => $now],
+            );
+            $credentialId = (int) DB::table('clinician_credentials')->where('issuer', $demoCredential['issuer'])->where('registration_number', $demoCredential['registration_number'])->value('id');
+            $uploadValues = [
+                'owner_id' => $clinicianId,
+                'purpose' => 'clinician_credential',
+                'disk' => 'local',
+                'path' => $credentialPath,
+                'original_name' => $demoCredential['file_name'],
+                'mime_type' => 'text/plain',
+                'size_bytes' => strlen($demoCredential['file_content']),
+                'sha256' => hash('sha256', $demoCredential['file_content']),
+                'scan_status' => 'clean',
+                'upload_status' => 'stored',
+                'updated_at' => $now,
+            ];
+            $upload = DB::table('uploads')->where('owner_id', $clinicianId)->where('purpose', 'clinician_credential')->where('path', $credentialPath)->first();
+            if ($upload) {
+                DB::table('uploads')->where('id', $upload->id)->update($uploadValues);
+                $uploadId = (int) $upload->id;
+            } else {
+                $uploadId = (int) DB::table('uploads')->insertGetId($uploadValues + ['created_at' => $now]);
+            }
+            DB::table('credential_revisions')->updateOrInsert(
+                ['credential_id' => $credentialId, 'revision' => 1],
+                ['upload_id' => $uploadId, 'checksum' => hash('sha256', $demoCredential['file_content']), 'submitted_at' => $now->copy()->subDays(3), 'created_at' => $now->copy()->subDays(3)],
+            );
+            DB::table('credential_review_decisions')->updateOrInsert(
+                ['credential_id' => $credentialId, 'reviewer_id' => $adminId, 'decision' => 'approved'],
+                ['reason' => 'Approved local demo credential fixture.', 'reviewed_at' => $now->copy()->subDay(), 'valid_until' => null, 'created_at' => $now->copy()->subDay()],
+            );
+        }
 
         $demoConsultations = [
             ['key' => 'admin-api-requested', 'state' => 'requested', 'requested_at' => $now->copy()->subDays(2), 'starts_at' => null, 'ends_at' => null],

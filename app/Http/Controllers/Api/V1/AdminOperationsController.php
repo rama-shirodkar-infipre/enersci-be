@@ -39,7 +39,54 @@ class AdminOperationsController extends Controller
         $profile->specialties = DB::table('clinician_specialties')->join('specialties', 'specialties.id', '=', 'clinician_specialties.specialty_id')->where('clinician_id', $clinician)->get(['specialties.id', 'specialties.code', 'specialties.name']);
         $profile->languages = DB::table('clinician_languages')->join('languages', 'languages.id', '=', 'clinician_languages.language_id')->where('clinician_id', $clinician)->get(['languages.id', 'languages.code', 'languages.name']);
         $profile->service_tiers = DB::table('clinician_service_tiers')->join('service_tiers', 'service_tiers.id', '=', 'clinician_service_tiers.service_tier_id')->where('clinician_id', $clinician)->get(['service_tiers.id', 'service_tiers.code', 'service_tiers.name', 'clinician_service_tiers.eligible_from', 'clinician_service_tiers.eligible_to', 'clinician_service_tiers.is_active']);
-        $profile->credentials = DB::table('clinician_credentials')->where('clinician_id', $clinician)->orderByDesc('created_at')->get(['id', 'issuer', 'registration_number', 'document_type', 'issued_at', 'expires_at', 'state', 'created_at']);
+        $profile->credentials = DB::table('clinician_credentials')
+            ->where('clinician_id', $clinician)
+            ->orderByDesc('created_at')
+            ->get(['id', 'issuer', 'registration_number', 'document_type', 'issued_at', 'expires_at', 'current_revision', 'state', 'created_at'])
+            ->map(function (object $credential): array {
+                $credential->id = (int) $credential->id;
+                $credential->current_revision = (int) $credential->current_revision;
+                $credential->revisions = DB::table('credential_revisions')
+                    ->leftJoin('uploads', 'uploads.id', '=', 'credential_revisions.upload_id')
+                    ->where('credential_revisions.credential_id', $credential->id)
+                    ->orderByDesc('credential_revisions.revision')
+                    ->get([
+                        'credential_revisions.revision',
+                        'credential_revisions.checksum',
+                        'credential_revisions.submitted_at',
+                        'credential_revisions.created_at',
+                        'uploads.id as upload_id',
+                        'uploads.original_name',
+                        'uploads.mime_type',
+                        'uploads.size_bytes',
+                        'uploads.scan_status',
+                        'uploads.upload_status',
+                    ])
+                    ->map(function (object $revision) use ($credential): array {
+                        return [
+                            'revision' => (int) $revision->revision,
+                            'checksum' => $revision->checksum,
+                            'submitted_at' => $revision->submitted_at,
+                            'created_at' => $revision->created_at,
+                            'document' => $revision->upload_id === null ? null : [
+                                'id' => (int) $revision->upload_id,
+                                'file_name' => $revision->original_name,
+                                'mime_type' => $revision->mime_type,
+                                'size_bytes' => $revision->size_bytes === null ? null : (int) $revision->size_bytes,
+                                'scan_status' => $revision->scan_status,
+                                'upload_status' => $revision->upload_status,
+                                'download_url' => '/api/v1/admin/clinician-credentials/'.$credential->id.'/revisions/'.$revision->revision.'/document',
+                            ],
+                        ];
+                    });
+                $credential->review_decisions = DB::table('credential_review_decisions')
+                    ->where('credential_id', $credential->id)
+                    ->orderByDesc('reviewed_at')
+                    ->get(['decision', 'reason', 'reviewed_at', 'valid_until']);
+
+                return (array) $credential;
+            })
+            ->values();
         $profile->facilities = DB::table('clinician_facility_affiliations')->join('facilities', 'facilities.id', '=', 'clinician_facility_affiliations.facility_id')->where('clinician_id', $clinician)->get(['facilities.id', 'facilities.name', 'clinician_facility_affiliations.starts_at', 'clinician_facility_affiliations.ends_at']);
 
         return response()->json(['data' => $profile]);

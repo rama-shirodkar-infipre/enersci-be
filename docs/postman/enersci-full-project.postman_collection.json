@@ -5383,7 +5383,7 @@
                     ],
                     "url": "{{baseUrl}}/admin/clinicians/8"
                 },
-                "description": "Admin only. Use the seeded local admin token. Returns profile, specialties, languages, service tiers, credentials, and facility affiliations."
+                "description": "Admin only. Use the seeded local admin token. Returns profile, specialties, languages, service tiers, facility affiliations, and credentials with document revisions, file metadata, download links, and review decisions."
             },
             {
                 "name": "List all consultations for patient",
