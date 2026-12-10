@@ -31,6 +31,7 @@ class PatientProfileController extends Controller
                 'districts.name as district_name',
                 'patient_profiles.address',
                 'patient_profiles.profile_version',
+                'patient_profiles.identity_status',
             )
             ->first();
 
@@ -54,6 +55,7 @@ class PatientProfileController extends Controller
                     ],
                     'address' => $profile->address,
                     'version' => $profile->profile_version,
+                    'identity_status' => $profile->identity_status,
                 ] : null,
             ],
         ]);

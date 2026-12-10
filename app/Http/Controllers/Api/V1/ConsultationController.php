@@ -271,6 +271,7 @@ class ConsultationController extends Controller
             ->leftJoin('locales', 'locales.id', '=', 'consultations.locale_id')
             ->leftJoin('users as consultation_patients', 'consultation_patients.id', '=', 'consultations.patient_id')
             ->leftJoin('users as consultation_creators', 'consultation_creators.id', '=', 'consultations.created_by')
+            ->leftJoin('users as consultation_clinicians', 'consultation_clinicians.id', '=', 'consultations.clinician_id')
             ->leftJoin('patient_relationships', function ($join): void {
                 $join->on('patient_relationships.patient_id', '=', 'consultations.created_by')
                     ->on('patient_relationships.related_patient_id', '=', 'consultations.patient_id')
@@ -287,6 +288,7 @@ class ConsultationController extends Controller
                 'consultation_patients.email as patient_email',
                 'consultation_patients.phone as patient_phone',
                 'consultation_creators.name as creator_name',
+                'consultation_clinicians.name as clinician_name',
                 'relationship_types.id as relationship_type_id',
                 'relationship_types.code as relationship_code',
                 'relationship_types.name as relationship_name',
@@ -339,10 +341,28 @@ class ConsultationController extends Controller
             ->join('service_tiers', 'service_tiers.id', '=', 'consultations.service_tier_id')
             ->join('service_modes', 'service_modes.id', '=', 'consultations.service_mode_id')
             ->leftJoin('locales', 'locales.id', '=', 'consultations.locale_id')
+            ->leftJoin('users as consultation_patients', 'consultation_patients.id', '=', 'consultations.patient_id')
+            ->leftJoin('users as consultation_creators', 'consultation_creators.id', '=', 'consultations.created_by')
+            ->leftJoin('users as consultation_clinicians', 'consultation_clinicians.id', '=', 'consultations.clinician_id')
+            ->leftJoin('patient_relationships', function ($join): void {
+                $join->on('patient_relationships.patient_id', '=', 'consultations.created_by')
+                    ->on('patient_relationships.related_patient_id', '=', 'consultations.patient_id')
+                    ->where('patient_relationships.is_active', true);
+            })
+            ->leftJoin('relationship_types', 'relationship_types.id', '=', 'patient_relationships.relationship_type_id')
             ->where('consultations.state', 'requested')
             ->select(
                 'consultations.id',
                 'consultations.patient_id',
+                'consultations.created_by',
+                'consultation_patients.name as patient_name',
+                'consultation_patients.email as patient_email',
+                'consultation_patients.phone as patient_phone',
+                'consultation_creators.name as creator_name',
+                'consultation_clinicians.name as clinician_name',
+                'relationship_types.id as relationship_type_id',
+                'relationship_types.code as relationship_code',
+                'relationship_types.name as relationship_name',
                 'consultations.clinician_id',
                 'consultations.state',
                 'consultations.version',
@@ -391,6 +411,15 @@ class ConsultationController extends Controller
             ->join('service_tiers', 'service_tiers.id', '=', 'consultations.service_tier_id')
             ->join('service_modes', 'service_modes.id', '=', 'consultations.service_mode_id')
             ->leftJoin('locales', 'locales.id', '=', 'consultations.locale_id')
+            ->leftJoin('users as consultation_patients', 'consultation_patients.id', '=', 'consultations.patient_id')
+            ->leftJoin('users as consultation_creators', 'consultation_creators.id', '=', 'consultations.created_by')
+            ->leftJoin('users as consultation_clinicians', 'consultation_clinicians.id', '=', 'consultations.clinician_id')
+            ->leftJoin('patient_relationships', function ($join): void {
+                $join->on('patient_relationships.patient_id', '=', 'consultations.created_by')
+                    ->on('patient_relationships.related_patient_id', '=', 'consultations.patient_id')
+                    ->where('patient_relationships.is_active', true);
+            })
+            ->leftJoin('relationship_types', 'relationship_types.id', '=', 'patient_relationships.relationship_type_id')
             ->join('consultation_assignments', 'consultation_assignments.consultation_id', '=', 'consultations.id')
             ->where('consultations.clinician_id', $clinicianId)
             ->where('consultations.state', 'assigned')
@@ -400,6 +429,15 @@ class ConsultationController extends Controller
             ->select(
                 'consultations.id',
                 'consultations.patient_id',
+                'consultations.created_by',
+                'consultation_patients.name as patient_name',
+                'consultation_patients.email as patient_email',
+                'consultation_patients.phone as patient_phone',
+                'consultation_creators.name as creator_name',
+                'consultation_clinicians.name as clinician_name',
+                'relationship_types.id as relationship_type_id',
+                'relationship_types.code as relationship_code',
+                'relationship_types.name as relationship_name',
                 'consultations.clinician_id',
                 'consultations.state',
                 'consultations.version',
@@ -429,6 +467,57 @@ class ConsultationController extends Controller
                 fn (object $consultation): array => $this->consultationListData($consultation),
             ),
         );
+    }
+
+    /** List every consultation assigned to the signed-in verified clinician. */
+    public function clinicianConsultations(Request $request): JsonResponse
+    {
+        $clinicianId = $request->user()->id;
+        if (! $this->isClinician($clinicianId) || ! $this->hasVerifiedClinicianProfile($clinicianId)) {
+            return response()->json(['message' => 'A verified clinician profile is required.'], 403);
+        }
+
+        $filters = $request->validate([
+            'state' => ['sometimes', 'string', 'max:40'],
+            'status' => ['sometimes', 'string', 'max:40'],
+        ]);
+        $state = $filters['state'] ?? $filters['status'] ?? null;
+        $query = DB::table('consultations')
+            ->join('service_tiers', 'service_tiers.id', '=', 'consultations.service_tier_id')
+            ->join('service_modes', 'service_modes.id', '=', 'consultations.service_mode_id')
+            ->leftJoin('locales', 'locales.id', '=', 'consultations.locale_id')
+            ->leftJoin('users as consultation_patients', 'consultation_patients.id', '=', 'consultations.patient_id')
+            ->leftJoin('users as consultation_creators', 'consultation_creators.id', '=', 'consultations.created_by')
+            ->leftJoin('users as consultation_clinicians', 'consultation_clinicians.id', '=', 'consultations.clinician_id')
+            ->leftJoin('patient_relationships', function ($join): void {
+                $join->on('patient_relationships.patient_id', '=', 'consultations.created_by')
+                    ->on('patient_relationships.related_patient_id', '=', 'consultations.patient_id')
+                    ->where('patient_relationships.is_active', true);
+            })
+            ->leftJoin('relationship_types', 'relationship_types.id', '=', 'patient_relationships.relationship_type_id')
+            ->where('consultations.clinician_id', $clinicianId)
+            ->select(
+                'consultations.id', 'consultations.patient_id', 'consultations.created_by',
+                'consultation_patients.name as patient_name', 'consultation_patients.email as patient_email',
+                'consultation_patients.phone as patient_phone', 'consultation_creators.name as creator_name',
+                'consultation_clinicians.name as clinician_name', 'relationship_types.id as relationship_type_id',
+                'relationship_types.code as relationship_code', 'relationship_types.name as relationship_name',
+                'consultations.clinician_id', 'consultations.state', 'consultations.version',
+                'consultations.service_tier_id', 'service_tiers.code as service_tier_code',
+                'service_tiers.name as service_tier_name', 'consultations.service_mode_id',
+                'service_modes.code as service_mode_code', 'service_modes.name as service_mode_name',
+                'consultations.locale_id', 'locales.code as locale_code', 'locales.name as locale_name',
+                'consultations.reason', 'consultations.requested_at', 'consultations.starts_at',
+                'consultations.ends_at', 'consultations.timezone', 'consultations.created_at', 'consultations.updated_at',
+            )
+            ->orderByDesc('consultations.requested_at');
+        if ($state !== null) {
+            $query->where('consultations.state', $state);
+        }
+
+        return response()->json($query->paginate(20)->through(
+            fn (object $consultation): array => $this->consultationListData($consultation),
+        ));
     }
 
     /** Assign a pending consultation to a verified and eligible cardiologist. */
@@ -791,6 +880,10 @@ class ConsultationController extends Controller
                 'name' => $consultation->relationship_name,
             ],
             'clinician_id' => $consultation->clinician_id === null ? null : (int) $consultation->clinician_id,
+            'clinician' => $consultation->clinician_id === null ? null : [
+                'id' => (int) $consultation->clinician_id,
+                'name' => $consultation->clinician_name,
+            ],
             'state' => $consultation->state,
             'version' => (int) $consultation->version,
             'service_tier' => [

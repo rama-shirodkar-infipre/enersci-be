@@ -17,10 +17,10 @@ class ConsultationDemoSeeder extends Seeder
         }
 
         $now = now();
-        $password = 'DemoPassword123!';
+        $password = 'Admin@123';
 
         $admin = User::updateOrCreate(
-            ['email' => 'demo.admin@example.test'],
+            ['email' => 'admin@gmail.com'],
             [
                 'name' => 'Demo Admin',
                 'phone' => null,
@@ -73,16 +73,26 @@ class ConsultationDemoSeeder extends Seeder
             ],
         );
 
-        DB::table('service_modes')->updateOrInsert(
-            ['code' => 'video'],
-            [
-                'name' => 'Video Consultation',
-                'is_active' => true,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ],
-        );
-        $serviceModeId = (int) DB::table('service_modes')->where('code', 'video')->value('id');
+        $serviceModeIds = [];
+        foreach ([
+            'chat' => 'Chat Consultation',
+            'phone' => 'Phone Consultation',
+            'video' => 'Video Consultation',
+            'in_person' => 'In-person Consultation',
+            'other' => 'Other Consultation',
+        ] as $code => $name) {
+            DB::table('service_modes')->updateOrInsert(
+                ['code' => $code],
+                [
+                    'name' => $name,
+                    'is_active' => true,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ],
+            );
+            $serviceModeIds[$code] = (int) DB::table('service_modes')->where('code', $code)->value('id');
+        }
+        $serviceModeId = $serviceModeIds['video'];
 
         DB::table('service_tiers')->updateOrInsert(
             ['code' => 'demo-cardiology'],
@@ -156,22 +166,24 @@ class ConsultationDemoSeeder extends Seeder
         );
 
         $rateStart = '2020-01-01 00:00:00';
-        DB::table('service_tier_rates')->updateOrInsert(
-            [
-                'service_tier_id' => $serviceTierId,
-                'service_mode_id' => $serviceModeId,
-                'region_id' => null,
-                'currency_id' => $currencyId,
-                'effective_from' => $rateStart,
-            ],
-            [
-                'amount_minor' => 2500,
-                'effective_to' => null,
-                'created_by' => $admin->id,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ],
-        );
+        foreach ($serviceModeIds as $modeId) {
+            DB::table('service_tier_rates')->updateOrInsert(
+                [
+                    'service_tier_id' => $serviceTierId,
+                    'service_mode_id' => $modeId,
+                    'region_id' => null,
+                    'currency_id' => $currencyId,
+                    'effective_from' => $rateStart,
+                ],
+                [
+                    'amount_minor' => 2500,
+                    'effective_to' => null,
+                    'created_by' => $admin->id,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ],
+            );
+        }
 
         DB::table('clinician_service_tiers')->updateOrInsert(
             [

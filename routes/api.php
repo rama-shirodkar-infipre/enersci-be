@@ -112,6 +112,7 @@ Route::prefix('v1')->group(function (): void {
         Route::post('/consultations/{consultation}/cancel', [ConsultationController::class, 'cancel']);
         Route::get('/admin/consultations', [ConsultationController::class, 'adminRequests']);
         Route::get('/clinician/requests', [ConsultationController::class, 'clinicianRequests']);
+        Route::get('/clinician/consultations', [ConsultationController::class, 'clinicianConsultations']);
         Route::post('/consultations/{consultation}/accept', [ConsultationController::class, 'accept']);
         Route::post('/consultations/{consultation}/decline', [ConsultationController::class, 'decline']);
         Route::post('/admin/consultations/{consultation}/assign', [ConsultationController::class, 'assign']);
