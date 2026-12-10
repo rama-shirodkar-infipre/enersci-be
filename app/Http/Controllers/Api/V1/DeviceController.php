@@ -41,11 +41,18 @@ class DeviceController extends Controller
 
         $filters = $request->validate([
             'stock_status' => ['sometimes', Rule::in(['available', 'assigned', 'maintenance', 'retired'])],
+            'patient_id' => ['sometimes', 'integer', 'exists:patient_profiles,user_id'],
         ]);
 
         $query = $this->deviceQuery();
         if (isset($filters['stock_status'])) {
             $query->where('devices.stock_status', $filters['stock_status']);
+        }
+        if (isset($filters['patient_id'])) {
+            $query->whereExists(fn (Builder $assignments) => $assignments->selectRaw('1')
+                ->from('device_assignments as patient_device_history')
+                ->whereColumn('patient_device_history.device_id', 'devices.id')
+                ->where('patient_device_history.patient_id', $filters['patient_id']));
         }
 
         return response()->json(
@@ -54,6 +61,27 @@ class DeviceController extends Controller
                 ->paginate(20)
                 ->through(fn (object $device): array => $this->deviceData($device)),
         );
+    }
+
+    /** Return the full assignment history for an administrator. */
+    public function assignmentHistory(Request $request, int $device): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        if (! DB::table('devices')->where('id', $device)->exists()) {
+            return response()->json(['message' => 'Device not found.'], 404);
+        }
+        $history = DB::table('device_assignments')
+            ->leftJoin('users as patients', 'patients.id', '=', 'device_assignments.patient_id')
+            ->leftJoin('users as assigners', 'assigners.id', '=', 'device_assignments.assigned_by')
+            ->leftJoin('facilities', 'facilities.id', '=', 'device_assignments.facility_id')
+            ->where('device_assignments.device_id', $device)
+            ->orderByDesc('device_assignments.assigned_from')
+            ->select('device_assignments.id', 'device_assignments.patient_id', 'patients.name as patient_name', 'device_assignments.facility_id', 'facilities.name as facility_name', 'device_assignments.assigned_by', 'assigners.name as assigned_by_name', 'device_assignments.assigned_from', 'device_assignments.assigned_to', 'device_assignments.status', 'device_assignments.created_at')
+            ->paginate(30);
+
+        return response()->json($history);
     }
 
     /** Register a physical ECG device after its vendor and model are configured. */

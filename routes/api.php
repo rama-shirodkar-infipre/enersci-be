@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\V1\AdminAccountController;
 use App\Http\Controllers\Api\V1\AdminDashboardController;
 use App\Http\Controllers\Api\V1\AdminExportController;
+use App\Http\Controllers\Api\V1\AdminOperationsController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\ClinicalReportController;
 use App\Http\Controllers\Api\V1\ClinicianEarningsController;
@@ -68,6 +69,20 @@ Route::prefix('v1')->group(function (): void {
         Route::post('/admin/admins', [AdminAccountController::class, 'createAdmin']);
         Route::post('/admin/coordinators', [AdminAccountController::class, 'createCoordinator']);
         Route::get('/admin/roles', [AdminAccountController::class, 'roles']);
+        Route::get('/admin/clinicians', [AdminOperationsController::class, 'clinicians']);
+        Route::get('/admin/clinicians/{clinician}', [AdminOperationsController::class, 'clinician']);
+        Route::get('/admin/users', [AdminOperationsController::class, 'users']);
+        Route::post('/admin/users', [AdminOperationsController::class, 'storeUser']);
+        Route::patch('/admin/users/{user}', [AdminOperationsController::class, 'updateUser']);
+        Route::get('/admin/permissions', [AdminOperationsController::class, 'permissions']);
+        Route::put('/admin/roles/{role}/permissions', [AdminOperationsController::class, 'updateRolePermissions']);
+        Route::get('/admin/audit-events', [AdminOperationsController::class, 'auditEvents']);
+        Route::get('/admin/settings', [AdminOperationsController::class, 'settings']);
+        Route::post('/admin/settings', [AdminOperationsController::class, 'saveSetting']);
+        Route::get('/admin/integrations', [AdminOperationsController::class, 'integrations']);
+        Route::post('/admin/integrations', [AdminOperationsController::class, 'saveIntegration']);
+        Route::patch('/admin/integrations/{integration}', [AdminOperationsController::class, 'saveIntegration']);
+        Route::post('/admin/integrations/{integration}/test', [AdminOperationsController::class, 'testIntegration']);
         Route::post('/admin/exports', [AdminExportController::class, 'store']);
         Route::get('/admin/export-requests', [AdminExportController::class, 'index']);
 
@@ -111,6 +126,7 @@ Route::prefix('v1')->group(function (): void {
         Route::delete('/me/slot-holds/{slotHold}', [ConsultationSchedulingController::class, 'releaseSlot']);
         Route::post('/consultations/{consultation}/cancel', [ConsultationController::class, 'cancel']);
         Route::get('/admin/consultations', [ConsultationController::class, 'adminRequests']);
+        Route::get('/admin/clinical-reports', [AdminOperationsController::class, 'reports']);
         Route::get('/clinician/requests', [ConsultationController::class, 'clinicianRequests']);
         Route::get('/clinician/consultations', [ConsultationController::class, 'clinicianConsultations']);
         Route::post('/consultations/{consultation}/accept', [ConsultationController::class, 'accept']);
@@ -175,6 +191,7 @@ Route::prefix('v1')->group(function (): void {
         Route::get('/consultations/{consultation}/ecg-recordings', [EcgRecordingController::class, 'consultationRecordings']);
 
         Route::get('/admin/devices', [DeviceController::class, 'adminIndex']);
+        Route::get('/admin/devices/{device}/assignments', [DeviceController::class, 'assignmentHistory']);
         Route::post('/admin/devices', [DeviceController::class, 'store']);
         Route::post('/admin/devices/{device}/assignments', [DeviceController::class, 'assignToPatient']);
         Route::post('/admin/device-assignments/{assignment}/release', [DeviceController::class, 'releaseAssignment']);
@@ -213,6 +230,8 @@ Route::prefix('v1')->group(function (): void {
 
         Route::get('/admin/patients', [PatientAdministrationController::class, 'index']);
         Route::post('/admin/patients', [PatientAdministrationController::class, 'store']);
+        Route::get('/admin/patients/{patient}/profile', [PatientAdministrationController::class, 'profile']);
+        Route::get('/admin/patients/{patient}/history', [PatientAdministrationController::class, 'history']);
         Route::get('/admin/patients/{patient}', [PatientAdministrationController::class, 'show']);
         Route::post('/admin/patients/{patient}/verify', [PatientAdministrationController::class, 'verify']);
 

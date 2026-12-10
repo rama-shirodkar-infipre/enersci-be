@@ -1,6 +1,6 @@
 {
     "info":  {
-                 "description":  "Full Postman collection for all 168 registered API route entries, grouped by API tag. This includes the two family-member routes missing from docs/openapi.json and four Admin Account Provisioning requests. Import this file into Postman and set baseUrl to the API base URL. Set token by logging in as the required role; register, login and first-Admin bootstrap requests automatically save their returned access_token to token. Public /register creates a Patient account; the first Admin is created through the one-time secret-protected bootstrap request. Public endpoints do not use bearer auth. Replace example IDs and payload values with records from your database. Some routes require preconfigured users, master data, clinician verification, active service tiers, or local/testing environment.",
+                 "description":  "Full ENERSCI v1 collection. Use the existing Login request with demo.admin@example.test / DemoPassword123! to save a local admin token. Admin API Demo Seeder creates local patient fixtures; IDs are printed by the seeder (current local IDs: patient 7, clinician 8, device 2, integration 1). Admin routes require an Admin bearer token. Demo fixtures are local/testing only.",
                  "name":  "ENERSCI ECG - Full Project API",
                  "schema":  "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
              },
@@ -5352,5 +5352,384 @@
                                   }
                               ]
                  }
-             ]
+             ,
+    {
+        "name": "Admin API additions and patient profile testing",
+        "description": "New admin data APIs and patient profile/history calls. Local demo fixture values come from AdminApiDemoSeeder; currently patient=7, clinician=8, device=2, integration=1.",
+        "item": [
+            {
+                "name": "List cardiologists",
+                "request": {
+                    "method": "GET",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/clinicians?status=verified&search=Demo"
+                },
+                "description": "Admin only. Use the seeded local admin token. Supports status and search filters."
+            },
+            {
+                "name": "Cardiologist profile",
+                "request": {
+                    "method": "GET",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/clinicians/8"
+                },
+                "description": "Admin only. Use the seeded local admin token. Returns profile, specialties, languages, service tiers, facility affiliations, and credentials with document revisions, file metadata, download links, and review decisions."
+            },
+            {
+                "name": "List all consultations for patient",
+                "request": {
+                    "method": "GET",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/consultations?patient_id=7"
+                },
+                "description": "Admin only. Use the seeded local admin token. Returns all statuses by default. Supports patient_id, status, from, to."
+            },
+            {
+                "name": "Filter consultations by status",
+                "request": {
+                    "method": "GET",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/consultations?patient_id=7&status=report_released"
+                },
+                "description": "Admin only. Use the seeded local admin token. Example state filter."
+            },
+            {
+                "name": "List clinical reports for patient",
+                "request": {
+                    "method": "GET",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/clinical-reports?patient_id=7&status=released"
+                },
+                "description": "Admin only. Use the seeded local admin token. Includes current report version and patient/clinician information."
+            },
+            {
+                "name": "Patient profile overview",
+                "request": {
+                    "method": "GET",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/patients/7/profile"
+                },
+                "description": "Admin only. Use the seeded local admin token. Demo response has demographic fields, medical context, ECG, consultations/reports, devices, and data rights."
+            },
+            {
+                "name": "Patient history",
+                "request": {
+                    "method": "GET",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/patients/7/history?per_page=50"
+                },
+                "description": "Admin only. Use the seeded local admin token. Combined patient-specific audit/domain events, including consultation, ECG, medical item, and data rights events."
+            },
+            {
+                "name": "List users",
+                "request": {
+                    "method": "GET",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/users?search=Demo"
+                },
+                "description": "Admin only. Use the seeded local admin token. Optional search, status, and role_id filters. Active roles are included."
+            },
+            {
+                "name": "Create user with roles",
+                "request": {
+                    "method": "POST",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        },
+                        {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/users",
+                    "body": {
+                        "mode": "raw",
+                        "raw": "{\n    \"name\": \"Demo Managed User\",\n    \"email\": \"managed.user@example.test\",\n    \"password\": \"ChangeThisPassword123!\",\n    \"password_confirmation\": \"ChangeThisPassword123!\",\n    \"role_ids\": [\n        7\n    ]\n}",
+                        "options": {
+                            "raw": {
+                                "language": "json"
+                            }
+                        }
+                    }
+                },
+                "description": "Admin only. Use the seeded local admin token. Use existing role IDs. Use a unique email when repeating."
+            },
+            {
+                "name": "Update user and roles",
+                "request": {
+                    "method": "PATCH",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        },
+                        {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/users/replace-with-user-id",
+                    "body": {
+                        "mode": "raw",
+                        "raw": "{\n    \"name\": \"Updated Demo User\",\n    \"status\": \"active\",\n    \"role_ids\": [\n        7\n    ]\n}",
+                        "options": {
+                            "raw": {
+                                "language": "json"
+                            }
+                        }
+                    }
+                },
+                "description": "Admin only. Use the seeded local admin token. Replace the path ID with a user you intend to update."
+            },
+            {
+                "name": "List permissions and role grants",
+                "request": {
+                    "method": "GET",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/permissions"
+                },
+                "description": "Admin only. Use the seeded local admin token. Returns all permissions and active role mappings."
+            },
+            {
+                "name": "Replace role permissions",
+                "request": {
+                    "method": "PUT",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        },
+                        {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/roles/11/permissions",
+                    "body": {
+                        "mode": "raw",
+                        "raw": "{\n    \"permission_ids\": [\n        1,\n        2,\n        3\n    ]\n}",
+                        "options": {
+                            "raw": {
+                                "language": "json"
+                            }
+                        }
+                    }
+                },
+                "description": "Admin only. Use the seeded local admin token. Replaces all permissions on the selected role. Get IDs from /admin/permissions."
+            },
+            {
+                "name": "Filter device list by patient",
+                "request": {
+                    "method": "GET",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/devices?patient_id=7"
+                },
+                "description": "Admin only. Use the seeded local admin token. Matches devices with assignment history for the patient."
+            },
+            {
+                "name": "Device assignment history",
+                "request": {
+                    "method": "GET",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/devices/2/assignments"
+                },
+                "description": "Admin only. Use the seeded local admin token. Returns the device assignment history."
+            },
+            {
+                "name": "General audit feed",
+                "request": {
+                    "method": "GET",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/audit-events?resource_type=patient&resource_id=7"
+                },
+                "description": "Admin only. Use the seeded local admin token. Supports actor_id, action, resource_type, resource_id, from, and to."
+            },
+            {
+                "name": "List system settings",
+                "request": {
+                    "method": "GET",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/settings?scope_type=system&setting_key=demo_api_banner"
+                },
+                "description": "Admin only. Use the seeded local admin token. Settings writes add a new version."
+            },
+            {
+                "name": "Create settings version",
+                "request": {
+                    "method": "POST",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        },
+                        {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/settings",
+                    "body": {
+                        "mode": "raw",
+                        "raw": "{\n    \"scope_type\": \"system\",\n    \"scope_id\": null,\n    \"setting_key\": \"demo_api_banner\",\n    \"setting_value\": {\n        \"enabled\": true,\n        \"message\": \"Updated through Postman\"\n    },\n    \"reason\": \"Local Postman test\"\n}",
+                        "options": {
+                            "raw": {
+                                "language": "json"
+                            }
+                        }
+                    }
+                },
+                "description": "Admin only. Use the seeded local admin token. Requires a reason; writes a new setting version."
+            },
+            {
+                "name": "List integration configurations",
+                "request": {
+                    "method": "GET",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/integrations"
+                },
+                "description": "Admin only. Use the seeded local admin token. Secret references are omitted from responses."
+            },
+            {
+                "name": "Create integration configuration",
+                "request": {
+                    "method": "POST",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        },
+                        {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/integrations",
+                    "body": {
+                        "mode": "raw",
+                        "raw": "{\n    \"provider_code\": \"postman-demo-provider\",\n    \"environment\": \"sandbox\",\n    \"capabilities\": {\n        \"demo\": true\n    },\n    \"endpoint_url\": \"https://example.invalid/health\",\n    \"secret_reference\": \"local/demo-token\",\n    \"timeout_seconds\": 10,\n    \"retry_policy\": {\n        \"max_attempts\": 1\n    },\n    \"is_enabled\": false\n}",
+                        "options": {
+                            "raw": {
+                                "language": "json"
+                            }
+                        }
+                    }
+                },
+                "description": "Admin only. Use the seeded local admin token. Use sandbox values. The test endpoint does not connect to a provider."
+            },
+            {
+                "name": "Partially update integration",
+                "request": {
+                    "method": "PATCH",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        },
+                        {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/integrations/1",
+                    "body": {
+                        "mode": "raw",
+                        "raw": "{\n    \"is_enabled\": false\n}",
+                        "options": {
+                            "raw": {
+                                "language": "json"
+                            }
+                        }
+                    }
+                },
+                "description": "Admin only. Use the seeded local admin token. Omitted values are retained. Secret references are not returned."
+            },
+            {
+                "name": "Check integration configuration",
+                "request": {
+                    "method": "POST",
+                    "header": [
+                        {
+                            "key": "Accept",
+                            "value": "application/json"
+                        }
+                    ],
+                    "url": "{{baseUrl}}/admin/integrations/1/test"
+                },
+                "description": "Admin only. Use the seeded local admin token. Checks that configuration values are present; no external provider request is made."
+            }
+        ]
+    }
+    ]
 }

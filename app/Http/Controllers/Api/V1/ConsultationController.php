@@ -330,40 +330,38 @@ class ConsultationController extends Controller
         );
     }
 
-    /** List consultation requests assigned to the signed-in cardiologist. */
+    /** List all consultations for the admin directory, with optional patient and state filters. */
     public function adminRequests(Request $request): JsonResponse
     {
         if (! $this->isAdmin($request->user()->id)) {
             return response()->json(['message' => 'Admin access is required.'], 403);
         }
 
+        $filters = $request->validate([
+            'patient_id' => ['sometimes', 'integer', 'exists:patient_profiles,user_id'],
+            'status' => ['sometimes', 'string', 'max:40'],
+            'from' => ['sometimes', 'date'],
+            'to' => ['sometimes', 'date', 'after_or_equal:from'],
+        ]);
+
         $requests = DB::table('consultations')
             ->join('service_tiers', 'service_tiers.id', '=', 'consultations.service_tier_id')
             ->join('service_modes', 'service_modes.id', '=', 'consultations.service_mode_id')
             ->leftJoin('locales', 'locales.id', '=', 'consultations.locale_id')
-            ->leftJoin('users as consultation_patients', 'consultation_patients.id', '=', 'consultations.patient_id')
-            ->leftJoin('users as consultation_creators', 'consultation_creators.id', '=', 'consultations.created_by')
-            ->leftJoin('users as consultation_clinicians', 'consultation_clinicians.id', '=', 'consultations.clinician_id')
-            ->leftJoin('patient_relationships', function ($join): void {
-                $join->on('patient_relationships.patient_id', '=', 'consultations.created_by')
-                    ->on('patient_relationships.related_patient_id', '=', 'consultations.patient_id')
-                    ->where('patient_relationships.is_active', true);
-            })
-            ->leftJoin('relationship_types', 'relationship_types.id', '=', 'patient_relationships.relationship_type_id')
-            ->where('consultations.state', 'requested')
+            ->join('users as patients', 'patients.id', '=', 'consultations.patient_id')
+            ->leftJoin('users as clinicians', 'clinicians.id', '=', 'consultations.clinician_id')
+            ->when(isset($filters['patient_id']), fn ($query) => $query->where('consultations.patient_id', $filters['patient_id']))
+            ->when(isset($filters['status']), fn ($query) => $query->where('consultations.state', $filters['status']))
+            ->when(isset($filters['from']), fn ($query) => $query->where('consultations.requested_at', '>=', $filters['from']))
+            ->when(isset($filters['to']), fn ($query) => $query->where('consultations.requested_at', '<=', $filters['to']))
             ->select(
                 'consultations.id',
                 'consultations.patient_id',
-                'consultations.created_by',
-                'consultation_patients.name as patient_name',
-                'consultation_patients.email as patient_email',
-                'consultation_patients.phone as patient_phone',
-                'consultation_creators.name as creator_name',
-                'consultation_clinicians.name as clinician_name',
-                'relationship_types.id as relationship_type_id',
-                'relationship_types.code as relationship_code',
-                'relationship_types.name as relationship_name',
+                'patients.name as patient_name',
+                'patients.email as patient_email',
+                'patients.phone as patient_phone',
                 'consultations.clinician_id',
+                'clinicians.name as clinician_name',
                 'consultations.state',
                 'consultations.version',
                 'consultations.service_tier_id',
@@ -383,15 +381,11 @@ class ConsultationController extends Controller
                 'consultations.created_at',
                 'consultations.updated_at',
             )
-            ->orderBy('consultations.requested_at')
+            ->orderByDesc('consultations.requested_at')
             ->orderBy('consultations.id')
             ->paginate(20);
 
-        return response()->json(
-            $requests->through(
-                fn (object $consultation): array => $this->consultationListData($consultation),
-            ),
-        );
+        return response()->json($requests);
     }
 
     /** List consultation requests assigned to the signed-in cardiologist. */

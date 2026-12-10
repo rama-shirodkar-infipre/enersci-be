@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class PatientProfileController extends Controller
 {
@@ -23,6 +24,8 @@ class PatientProfileController extends Controller
             ->where('patient_profiles.user_id', $user->id)
             ->select(
                 'patient_profiles.birth_date',
+                'patient_profiles.gender',
+                'patient_profiles.blood_group',
                 'regions.id as region_id',
                 'regions.code as region_code',
                 'regions.name as region_name',
@@ -43,6 +46,8 @@ class PatientProfileController extends Controller
                 'phone' => $user->phone,
                 'profile' => $profile ? [
                     'birth_date' => $profile->birth_date,
+                    'gender' => $profile->gender,
+                    'blood_group' => $profile->blood_group,
                     'region' => $profile->region_id === null ? null : [
                         'id' => (int) $profile->region_id,
                         'code' => $profile->region_code,
@@ -73,13 +78,15 @@ class PatientProfileController extends Controller
         $validated = $request->validate([
             'name' => ['sometimes', 'required', 'string', 'min:2', 'max:120'],
             'birth_date' => ['sometimes', 'nullable', 'date', 'before_or_equal:today'],
+            'gender' => ['sometimes', 'nullable', 'string', 'max:30'],
+            'blood_group' => ['sometimes', 'nullable', 'string', Rule::in(['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'])],
             'region_id' => ['sometimes', 'nullable', 'integer', 'exists:regions,id'],
             'district_id' => ['sometimes', 'nullable', 'integer', 'exists:districts,id'],
             'address' => ['sometimes', 'nullable', 'string', 'max:2000'],
             'version' => ['sometimes', 'integer', 'min:1'],
         ]);
 
-        $profileFields = ['birth_date', 'region_id', 'district_id', 'address'];
+        $profileFields = ['birth_date', 'gender', 'blood_group', 'region_id', 'district_id', 'address'];
         $profileChanges = array_intersect_key($validated, array_flip($profileFields));
 
         if (! array_key_exists('name', $validated) && $profileChanges === []) {
