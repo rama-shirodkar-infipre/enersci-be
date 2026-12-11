@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Services\NotificationService;
+use App\Services\PlatformConfigurationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -494,7 +495,8 @@ class ClinicalReportController extends Controller
                 'clinical_reports.id', 'clinical_reports.consultation_id', 'clinical_reports.current_version', 'clinical_reports.state',
                 'clinical_reports.created_at', 'clinical_reports.updated_at', 'consultations.patient_id', 'patients.name as patient_name',
                 'consultations.clinician_id', 'clinicians.name as clinician_name', 'consultations.state as consultation_state',
-                'consultations.starts_at', 'clinical_report_versions.content', 'clinical_report_versions.author_id',
+                'consultations.starts_at', 'consultations.ends_at', 'consultations.requested_at',
+                'clinical_report_versions.content', 'clinical_report_versions.author_id',
                 'clinical_report_versions.signed_at', 'clinical_report_versions.released_at',
                 'clinical_report_versions.created_at as version_created_at', 'clinical_report_versions.correction_reason',
                 'clinical_report_versions.content_sha256',
@@ -504,6 +506,9 @@ class ClinicalReportController extends Controller
         abort_unless($row, 404, 'Clinical report not found.');
         $content = $row->content === null ? '' : (string) $row->content;
         $structured = $this->structuredContent($content, $row);
+        $reportTargetMinutes = app(PlatformConfigurationService::class)->ruleMinutes('report_target', 30);
+        $reportStart = $row->ends_at ?: ($row->starts_at ?: $row->requested_at);
+        $reportDueAt = $reportStart ? \Illuminate\Support\Carbon::parse($reportStart)->addMinutes($reportTargetMinutes) : null;
         $version = (object) [
             'content' => $content, 'content_sha256' => $row->content_sha256,
             'clinical_finding' => $row->clinical_finding, 'interpretation' => $row->interpretation,
@@ -518,6 +523,9 @@ class ClinicalReportController extends Controller
             'version' => $row->current_version === null ? null : (int) $row->current_version,
             'state' => $row->state,
             'consultation_state' => $row->consultation_state,
+            'report_target_minutes' => $reportTargetMinutes,
+            'report_due_at' => $reportDueAt?->toIso8601String(),
+            'report_overdue' => $reportDueAt !== null && now()->greaterThan($reportDueAt) && ! in_array($row->state, ['released', 'signed'], true),
             'patient_id' => (int) $row->patient_id,
             'patient_name' => $row->patient_name,
             'clinician_id' => $row->clinician_id === null ? null : (int) $row->clinician_id,

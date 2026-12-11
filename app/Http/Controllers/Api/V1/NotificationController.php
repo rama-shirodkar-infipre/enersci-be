@@ -187,7 +187,7 @@ class NotificationController extends Controller
                     'locale_id' => $validated['locale_id'],
                     'channel' => $channel,
                     'version' => $version,
-                    'subject' => $channel === 'email' ? ($validated['subject'] ?? null) : null,
+                    'subject' => $validated['subject'] ?? null,
                     'body' => $validated['body'],
                     'state' => 'draft',
                     'created_at' => now(),

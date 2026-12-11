@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\PlatformConfigurationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -11,7 +12,7 @@ use Illuminate\Support\Str;
 class ConsultationWorkflowController extends Controller
 {
     /** Create a 30-minute quote for an accepted consultation. */
-    public function createQuote(Request $request, int $consultation): JsonResponse
+    public function createQuote(Request $request, int $consultation, PlatformConfigurationService $configuration): JsonResponse
     {
         $patientId = $request->user()->id;
 
@@ -23,7 +24,7 @@ class ConsultationWorkflowController extends Controller
             'version' => ['required', 'integer', 'min:1'],
         ]);
 
-        $result = DB::transaction(function () use ($consultation, $patientId, $validated): array|JsonResponse {
+        $result = DB::transaction(function () use ($consultation, $patientId, $validated, $configuration): array|JsonResponse {
             $record = DB::table('consultations')
                 ->where('id', $consultation)
                 ->where(fn ($query) => $query->where('patient_id', $patientId)->orWhere('created_by', $patientId))
@@ -83,6 +84,7 @@ class ConsultationWorkflowController extends Controller
                     'service_tier_rates.*',
                     'service_tiers.name as service_tier_name',
                     'currencies.code as currency_code',
+                    'currencies.minor_unit',
                 );
 
             if ($patientProfile?->region_id !== null) {
@@ -103,20 +105,31 @@ class ConsultationWorkflowController extends Controller
                 return response()->json(['message' => 'No active price is configured for this consultation.'], 422);
             }
 
+            $amountMinor = (int) $rate->amount_minor;
+            $currencyId = (int) $rate->currency_id;
+            $tariffVersion = 'rate-'.$rate->id;
+            $feeOverride = $configuration->feeOverride((string) ($record->booking_type ?? 'scheduled'));
+            if ($feeOverride !== null) {
+                $amountMinor = $feeOverride['amount_minor'];
+                $currencyId = $feeOverride['currency_id'];
+                $rate->currency_code = $feeOverride['currency_code'];
+                $tariffVersion = 'platform-configuration-'.$feeOverride['version'];
+            }
+
             $expiresAt = $now->copy()->addMinutes(30);
             $checksum = hash('sha256', implode('|', [
                 $record->id,
-                $rate->id,
-                $rate->amount_minor,
-                $rate->currency_id,
+                $tariffVersion,
+                $amountMinor,
+                $currencyId,
                 $now->format('Y-m-d H:i:s.u'),
             ]));
 
             $quoteId = DB::table('quotes')->insertGetId([
                 'consultation_id' => $record->id,
-                'currency_id' => $rate->currency_id,
-                'amount_minor' => $rate->amount_minor,
-                'tariff_version' => 'rate-'.$rate->id,
+                'currency_id' => $currencyId,
+                'amount_minor' => $amountMinor,
+                'tariff_version' => $tariffVersion,
                 'checksum' => $checksum,
                 'expires_at' => $expiresAt,
                 'created_at' => $now,
@@ -126,7 +139,7 @@ class ConsultationWorkflowController extends Controller
                 'quote_id' => $quoteId,
                 'code' => 'consultation_fee',
                 'description' => $rate->service_tier_name.' consultation fee',
-                'amount_minor' => $rate->amount_minor,
+                'amount_minor' => $amountMinor,
                 'created_at' => $now,
             ]);
 

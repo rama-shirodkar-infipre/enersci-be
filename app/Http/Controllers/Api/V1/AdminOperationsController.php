@@ -481,7 +481,16 @@ class AdminOperationsController extends Controller
             return response()->json(['message' => 'Admin access is required.'], 403);
         }
         $f = $request->validate(['actor_id' => ['sometimes', 'integer'], 'action' => ['sometimes', 'string', 'max:120'], 'resource_type' => ['sometimes', 'string', 'max:100'], 'resource_id' => ['sometimes', 'string', 'max:80'], 'from' => ['sometimes', 'date'], 'to' => ['sometimes', 'date', 'after_or_equal:from']]);
-        $q = DB::table('audit_events')->leftJoin('users', 'users.id', '=', 'audit_events.actor_id')->when(isset($f['actor_id']), fn (Builder $q) => $q->where('audit_events.actor_id', $f['actor_id']))->when(isset($f['action']), fn (Builder $q) => $q->where('audit_events.action', $f['action']))->when(isset($f['resource_type']), fn (Builder $q) => $q->where('audit_events.resource_type', $f['resource_type']))->when(isset($f['resource_id']), fn (Builder $q) => $q->where('audit_events.resource_id', $f['resource_id']))->when(isset($f['from']), fn (Builder $q) => $q->where('audit_events.created_at', '>=', $f['from']))->when(isset($f['to']), fn (Builder $q) => $q->where('audit_events.created_at', '<=', $f['to']))->select('audit_events.*', 'users.name as actor_name', 'users.email as actor_email');
+        $q = DB::table('audit_events')
+            ->leftJoin('users', 'users.id', '=', 'audit_events.actor_id')
+            ->when(isset($f['actor_id']), fn (Builder $q) => $q->where('audit_events.actor_id', $f['actor_id']))
+            ->when(isset($f['action']), fn (Builder $q) => $q->where('audit_events.action', $f['action']))
+            ->when(isset($f['resource_type']), fn (Builder $q) => $q->where('audit_events.resource_type', $f['resource_type']))
+            ->when(isset($f['resource_id']), fn (Builder $q) => $q->where('audit_events.resource_id', $f['resource_id']))
+            ->when(isset($f['from']), fn (Builder $q) => $q->where('audit_events.created_at', '>=', $f['from']))
+            ->when(isset($f['to']), fn (Builder $q) => $q->where('audit_events.created_at', '<=', $f['to']))
+            ->select('audit_events.*', 'users.name as actor_name', 'users.email as actor_email')
+            ->selectRaw('(SELECT GROUP_CONCAT(DISTINCT audit_roles.name) FROM role_assignments AS audit_role_assignments JOIN roles AS audit_roles ON audit_roles.id = audit_role_assignments.role_id WHERE audit_role_assignments.user_id = audit_events.actor_id AND audit_roles.is_active = 1 AND (audit_role_assignments.starts_at IS NULL OR audit_role_assignments.starts_at <= audit_events.created_at) AND (audit_role_assignments.ends_at IS NULL OR audit_role_assignments.ends_at > audit_events.created_at)) AS actor_roles');
 
         return response()->json($q->orderByDesc('audit_events.created_at')->paginate(50));
     }

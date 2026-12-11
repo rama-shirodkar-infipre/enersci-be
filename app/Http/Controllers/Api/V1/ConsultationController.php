@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Services\NotificationService;
+use App\Services\PlatformConfigurationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -13,7 +14,7 @@ use Illuminate\Support\Facades\Validator;
 class ConsultationController extends Controller
 {
     /** Create an idempotent patient consultation request. */
-    public function store(Request $request): JsonResponse
+    public function store(Request $request, PlatformConfigurationService $configuration): JsonResponse
     {
         $user = $request->user();
 
@@ -52,7 +53,7 @@ class ConsultationController extends Controller
             ->sort()
             ->values()
             ->all();
-        $result = DB::transaction(function () use ($validated, $recordingIds, $user, $subjectPatientId): array|JsonResponse {
+        $result = DB::transaction(function () use ($validated, $recordingIds, $user, $subjectPatientId, $configuration): array|JsonResponse {
             $profile = DB::table('patient_profiles')
                 ->where('user_id', $subjectPatientId)
                 ->lockForUpdate()
@@ -85,7 +86,7 @@ class ConsultationController extends Controller
                     ->all();
 
                 if (! $existingHold || (int) $existingHold->id !== (int) $validated['slot_hold_id']
-                    || ! $this->matchesRequest($existing, $validated, $recordingIds, $existingHold->starts_at, $existingHold->timezone, $existingRecordingIds)) {
+                    || ! $this->matchesRequest($existing, $validated, $recordingIds, $existingHold->starts_at, $existingHold->timezone, $existingRecordingIds, $existingHold->booking_type ?? 'scheduled')) {
                     return response()->json([
                         'message' => 'This idempotency key was already used for a different consultation request.',
                     ], 409);
@@ -105,6 +106,11 @@ class ConsultationController extends Controller
                 || Carbon::parse($slotHold->expires_at)->lessThanOrEqualTo(now())
                 || Carbon::parse($slotHold->starts_at, 'UTC')->lessThanOrEqualTo(now())) {
                 return response()->json(['message' => 'Choose an active slot hold that belongs to you and matches this service tier.'], 409);
+            }
+
+            $clinicianRegionId = DB::table('clinician_profiles')->where('user_id', $slotHold->clinician_id)->value('region_id');
+            if (! $configuration->enabledForRegion($clinicianRegionId === null ? null : (int) $clinicianRegionId)) {
+                return response()->json(['message' => 'Consultation service is unavailable in this region.'], 409);
             }
 
             $doctorHasTierSpecialty = DB::table('service_tier_specialties')
@@ -175,6 +181,7 @@ class ConsultationController extends Controller
                 'clinician_id' => $slotHold->clinician_id,
                 'service_tier_id' => $validated['service_tier_id'],
                 'service_mode_id' => $validated['service_mode_id'],
+                'booking_type' => $slotHold->booking_type ?? 'scheduled',
                 'state' => 'requested',
                 'reason' => $validated['reason'] ?? null,
                 'locale_id' => $validated['locale_id'] ?? null,
@@ -614,7 +621,7 @@ class ConsultationController extends Controller
     }
 
     /** Accept an assigned request as the assigned cardiologist. */
-    public function accept(Request $request, int $consultation): JsonResponse
+    public function accept(Request $request, int $consultation, PlatformConfigurationService $configuration): JsonResponse
     {
         $clinicianId = $request->user()->id;
 
@@ -630,7 +637,7 @@ class ConsultationController extends Controller
             'version' => ['required', 'integer', 'min:1'],
         ]);
 
-        $result = DB::transaction(function () use ($consultation, $validated, $clinicianId): array|JsonResponse {
+        $result = DB::transaction(function () use ($consultation, $validated, $clinicianId, $configuration): array|JsonResponse {
             $record = DB::table('consultations')->where('id', $consultation)->lockForUpdate()->first();
 
             if (! $record || (int) $record->clinician_id !== $clinicianId) {
@@ -646,6 +653,30 @@ class ConsultationController extends Controller
             }
 
             $now = now();
+            $assignment = DB::table('consultation_assignments')
+                ->where('consultation_id', $record->id)
+                ->where('clinician_id', $clinicianId)
+                ->where('state', 'assigned')
+                ->whereNull('ended_at')
+                ->lockForUpdate()
+                ->first();
+            $timeoutMinutes = $configuration->ruleMinutes('assignment_timeout', 3);
+            if ($assignment && $now->greaterThanOrEqualTo(\Illuminate\Support\Carbon::parse($assignment->assigned_at)->addMinutes($timeoutMinutes))) {
+                $nextVersion = (int) $record->version + 1;
+                DB::table('consultation_assignments')->where('id', $assignment->id)->update([
+                    'state' => 'timed_out',
+                    'ended_at' => $now,
+                ]);
+                DB::table('consultations')->where('id', $record->id)->update([
+                    'state' => 'timed_out',
+                    'version' => $nextVersion,
+                    'updated_at' => $now,
+                ]);
+                $this->recordTransition($record->id, 'consultation.assignment_timed_out', $record->state, 'timed_out', $clinicianId, 'The administrator-defined response window elapsed.', $nextVersion);
+
+                return response()->json(['message' => 'The consultation assignment timed out. The patient must request a new appointment.'], 409);
+            }
+
             $nextVersion = (int) $record->version + 1;
 
             DB::table('consultations')->where('id', $record->id)->update([
@@ -839,6 +870,7 @@ class ConsultationController extends Controller
             'version' => (int) $consultation->version,
             'service_tier_id' => $consultation->service_tier_id,
             'service_mode_id' => $consultation->service_mode_id,
+            'booking_type' => $consultation->booking_type ?? 'scheduled',
             'clinician_id' => $consultation->clinician_id,
             'reason' => $consultation->reason,
             'locale_id' => $consultation->locale_id,
@@ -915,6 +947,7 @@ class ConsultationController extends Controller
         string $startsAt,
         ?string $timezone,
         array $existingRecordingIds,
+        string $bookingType = 'scheduled',
     ): bool {
         return (int) $consultation->service_tier_id === (int) $validated['service_tier_id']
             && (int) $consultation->service_mode_id === (int) $validated['service_mode_id']
@@ -922,6 +955,7 @@ class ConsultationController extends Controller
             && ($consultation->locale_id === null ? null : (int) $consultation->locale_id)
                 === (isset($validated['locale_id']) ? (int) $validated['locale_id'] : null)
             && $consultation->starts_at === $startsAt
+            && ($consultation->booking_type ?? 'scheduled') === $bookingType
             && $consultation->timezone === $timezone
             && $existingRecordingIds === $recordingIds;
     }
