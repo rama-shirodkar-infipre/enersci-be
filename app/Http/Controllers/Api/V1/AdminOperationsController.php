@@ -4,12 +4,17 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Notifications\StaffAccessApprovedNotification;
 use App\Services\SpecialistDirectoryService;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Password;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Throwable;
 
 class AdminOperationsController extends Controller
 {
@@ -149,8 +154,31 @@ class AdminOperationsController extends Controller
         if (! $this->isAdmin((int) $request->user()->id)) {
             return response()->json(['message' => 'Admin access is required.'], 403);
         }
-        $f = $request->validate(['search' => ['sometimes', 'string', 'max:120'], 'status' => ['sometimes', 'string', 'max:30'], 'role_id' => ['sometimes', 'integer', 'exists:roles,id']]);
-        $q = DB::table('users')->when(isset($f['search']), fn (Builder $q) => $q->where(fn (Builder $s) => $s->where('name', 'like', '%'.$f['search'].'%')->orWhere('email', 'like', '%'.$f['search'].'%')->orWhere('phone', 'like', '%'.$f['search'].'%')))->when(isset($f['status']), fn (Builder $q) => $q->where('status', $f['status']))->when(isset($f['role_id']), fn (Builder $q) => $q->whereExists(fn (Builder $a) => $a->selectRaw('1')->from('role_assignments')->whereColumn('role_assignments.user_id', 'users.id')->where('role_assignments.role_id', $f['role_id'])->where(fn (Builder $active) => $active->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now()))))->select('id', 'name', 'email', 'phone', 'status', 'preferred_locale_id', 'created_at');
+        $f = $request->validate([
+            'search' => ['sometimes', 'string', 'max:120'],
+            'status' => ['sometimes', 'string', 'max:30'],
+            'role_id' => ['sometimes', 'integer', 'exists:roles,id'],
+            'user_type' => ['sometimes', Rule::in(['staff', 'all'])],
+            'scope_type' => ['sometimes', 'nullable', 'string', 'max:40'],
+            'scope_id' => ['sometimes', 'nullable', 'integer'],
+            'mfa_required' => ['sometimes', 'boolean'],
+        ]);
+        $userType = $f['user_type'] ?? 'staff';
+        $q = DB::table('users')
+            ->when(isset($f['search']), fn (Builder $q) => $q->where(fn (Builder $s) => $s->where('name', 'like', '%'.$f['search'].'%')->orWhere('email', 'like', '%'.$f['search'].'%')->orWhere('phone', 'like', '%'.$f['search'].'%')))
+            ->when(isset($f['status']), fn (Builder $q) => $q->where('status', $f['status']))
+            ->when(array_key_exists('scope_type', $f) || array_key_exists('scope_id', $f), fn (Builder $q) => $q->whereExists(fn (Builder $scope) => $scope->selectRaw('1')->from('role_assignments as access_scope')->whereColumn('access_scope.user_id', 'users.id')->when(array_key_exists('scope_type', $f), fn (Builder $scope) => $f['scope_type'] === null ? $scope->whereNull('access_scope.scope_type') : $scope->where('access_scope.scope_type', $f['scope_type']))->when(array_key_exists('scope_id', $f), fn (Builder $scope) => $f['scope_id'] === null ? $scope->whereNull('access_scope.scope_id') : $scope->where('access_scope.scope_id', $f['scope_id']))->where(fn (Builder $active) => $active->whereNull('access_scope.starts_at')->orWhere('access_scope.starts_at', '<=', now()))->where(fn (Builder $active) => $active->whereNull('access_scope.ends_at')->orWhere('access_scope.ends_at', '>', now()))))
+            ->when(isset($f['mfa_required']), fn (Builder $q) => $q->where('users.mfa_required', $f['mfa_required']))
+            ->when(isset($f['role_id']), fn (Builder $q) => $q->whereExists(fn (Builder $a) => $a->selectRaw('1')->from('role_assignments')->whereColumn('role_assignments.user_id', 'users.id')->where('role_assignments.role_id', $f['role_id'])->where(fn (Builder $active) => $active->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now()))->where(fn (Builder $active) => $active->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now()))))
+            ->when($userType === 'staff', fn (Builder $q) => $q->whereExists(fn (Builder $assignment) => $assignment->selectRaw('1')
+                ->from('role_assignments')
+                ->join('roles', 'roles.id', '=', 'role_assignments.role_id')
+                ->whereColumn('role_assignments.user_id', 'users.id')
+                ->where('roles.is_active', true)
+                ->whereNotIn('roles.code', ['patient', 'cardiologist'])
+                ->where(fn (Builder $active) => $active->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now()))
+                ->where(fn (Builder $active) => $active->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now()))))
+            ->select('users.id', 'users.name', 'users.email', 'users.phone', 'users.status', 'users.mfa_required', 'users.preferred_locale_id', 'users.created_at');
 
         return response()->json($q->orderBy('name')->paginate(20)->through(fn (object $u): array => $this->userData($u)));
     }
@@ -161,11 +189,11 @@ class AdminOperationsController extends Controller
         if (! $this->isAdmin($adminId)) {
             return response()->json(['message' => 'Admin access is required.'], 403);
         }
-        $v = $request->validate(['name' => ['required', 'string', 'min:2', 'max:120'], 'email' => ['nullable', 'required_without:phone', 'email', 'max:255', 'unique:users,email'], 'phone' => ['nullable', 'required_without:email', 'string', 'max:25', 'unique:users,phone'], 'password' => ['required', 'string', 'min:12', 'confirmed'], 'role_ids' => ['required', 'array', 'min:1'], 'role_ids.*' => ['integer', 'distinct', 'exists:roles,id']]);
+        $v = $request->validate(['name' => ['required', 'string', 'min:2', 'max:120'], 'email' => ['nullable', 'required_without:phone', 'email', 'max:255', 'unique:users,email'], 'phone' => ['nullable', 'required_without:email', 'string', 'max:25', 'unique:users,phone'], 'password' => ['required', 'string', 'min:12', 'confirmed'], 'role_ids' => ['required', 'array', 'min:1'], 'role_ids.*' => ['integer', 'distinct', 'exists:roles,id'], 'scope_type' => ['nullable', 'string', 'max:40'], 'scope_id' => ['nullable', 'integer'], 'mfa_required' => ['sometimes', 'boolean']]);
         $user = DB::transaction(function () use ($v, $adminId, $request): User {
-            $user = User::query()->create(['name' => $v['name'], 'email' => $v['email'] ?? null, 'phone' => $v['phone'] ?? null, 'password' => $v['password'], 'status' => 'active']);
+            $user = User::query()->create(['name' => $v['name'], 'email' => $v['email'] ?? null, 'phone' => $v['phone'] ?? null, 'password' => $v['password'], 'status' => 'active', 'mfa_required' => $v['mfa_required'] ?? false]);
             foreach ($v['role_ids'] as $roleId) {
-                DB::table('role_assignments')->insert(['user_id' => $user->id, 'role_id' => $roleId, 'assigned_by' => $adminId, 'starts_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+                DB::table('role_assignments')->insert(['user_id' => $user->id, 'role_id' => $roleId, 'scope_type' => $v['scope_type'] ?? null, 'scope_id' => $v['scope_id'] ?? null, 'assigned_by' => $adminId, 'starts_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
             }
             $this->audit($adminId, 'admin.user_created', 'user', (string) $user->id, ['role_ids' => $v['role_ids']], $request);
 
@@ -173,6 +201,175 @@ class AdminOperationsController extends Controller
         });
 
         return response()->json(['data' => $this->userData($user)], 201);
+    }
+
+    public function inviteUser(Request $request): JsonResponse
+    {
+        $adminId = (int) $request->user()->id;
+        if (! $this->isAdmin($adminId)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $values = $request->validate([
+            'name' => ['required', 'string', 'min:2', 'max:120'],
+            'email' => ['required', 'email', 'max:255', 'unique:users,email'],
+            'role_ids' => ['required', 'array', 'min:1'],
+            'role_ids.*' => ['integer', 'distinct', 'exists:roles,id'],
+            'scope_type' => ['nullable', 'string', 'max:40'],
+            'scope_id' => ['nullable', 'integer'],
+            'mfa_required' => ['sometimes', 'accepted'],
+        ]);
+        $assignableRoles = DB::table('roles')->whereIn('id', $values['role_ids'])->where('is_active', true)->whereNotIn('code', ['patient', 'cardiologist'])->count();
+        if ($assignableRoles !== count($values['role_ids'])) {
+            return response()->json(['message' => 'Invitations can only be assigned to active staff roles.'], 422);
+        }
+        $user = DB::transaction(function () use ($values, $adminId, $request): User {
+            $user = User::query()->create([
+                'name' => $values['name'],
+                'email' => Str::lower(trim($values['email'])),
+                'password' => Str::random(64),
+                'status' => 'pending_verification',
+                'mfa_required' => true,
+            ]);
+            foreach ($values['role_ids'] as $roleId) {
+                DB::table('role_assignments')->insert([
+                    'user_id' => $user->id,
+                    'role_id' => $roleId,
+                    'scope_type' => $values['scope_type'] ?? null,
+                    'scope_id' => $values['scope_id'] ?? null,
+                    'assigned_by' => $adminId,
+                    'starts_at' => now(),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+            $this->initializeUserTimeline((int) $user->id);
+            $this->audit($adminId, 'admin.user_invited', 'user', (string) $user->id, ['role_ids' => $values['role_ids']], $request);
+
+            return $user;
+        });
+
+        try {
+            $resetStatus = Password::sendResetLink(['email' => $user->email]);
+        } catch (Throwable $exception) {
+            Log::error('Staff invitation email could not be sent.', [
+                'user_id' => $user->id,
+                'exception_type' => $exception::class,
+                'message' => $this->redactMailFailure($exception->getMessage(), $user->email),
+            ]);
+            $resetStatus = null;
+        }
+        if ($resetStatus !== Password::RESET_LINK_SENT) {
+            return response()->json([
+                'message' => 'The account was created, but the invitation email could not be sent.',
+                'data' => $this->userData($user),
+                'invitation_sent' => false,
+            ], 202);
+        }
+
+        $this->completeUserTimelineStep((int) $user->id, 'invitation_sent', ['email' => $user->email]);
+        $this->audit($adminId, 'admin.user_invitation_sent', 'user', (string) $user->id, [], $request);
+
+        return response()->json([
+            'message' => 'Invitation sent. The user can set a password using the emailed link.',
+            'data' => $this->userData($user),
+            'invitation_sent' => true,
+        ], 201);
+    }
+
+    public function showUser(Request $request, int $user): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $record = User::query()->find($user);
+        if (! $record) {
+            return response()->json(['message' => 'User not found.'], 404);
+        }
+
+        return response()->json(['data' => $this->userData($record)]);
+    }
+
+    public function resendUserInvitation(Request $request, int $user): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $record = User::query()->find($user);
+        if (! $record || $record->status !== 'pending_verification' || $record->email === null) {
+            return response()->json(['message' => 'A pending staff invitation was not found.'], 404);
+        }
+
+        try {
+            $status = Password::sendResetLink(['email' => $record->email]);
+        } catch (Throwable $exception) {
+            Log::error('Staff invitation resend email could not be sent.', [
+                'user_id' => $user,
+                'exception_type' => $exception::class,
+                'message' => $this->redactMailFailure($exception->getMessage(), $record->email),
+            ]);
+            $status = null;
+        }
+        if ($status !== Password::RESET_LINK_SENT) {
+            return response()->json(['message' => 'The invitation email could not be sent.'], 503);
+        }
+        $this->completeUserTimelineStep($user, 'invitation_sent', ['email' => $record->email]);
+        $this->audit((int) $request->user()->id, 'admin.user_invitation_resent', 'user', (string) $user, [], $request);
+
+        return response()->json(['message' => 'Invitation email sent.', 'data' => $this->userData($record)]);
+    }
+
+    public function approveUser(Request $request, int $user): JsonResponse
+    {
+        $adminId = (int) $request->user()->id;
+        if (! $this->isAdmin($adminId)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $record = User::query()->find($user);
+        if (! $record || $record->status !== 'pending_verification') {
+            return response()->json(['message' => 'A pending staff account was not found.'], 404);
+        }
+        $this->initializeUserTimeline($user);
+        $ready = DB::table('user_onboarding_steps')
+            ->where('user_id', $user)
+            ->whereIn('step_key', ['invitation_sent', 'password_changed', 'mfa_enabled'])
+            ->where('status', 'done')
+            ->count();
+        if ($ready !== 3) {
+            return response()->json(['message' => 'The invitation, password, and MFA steps must be completed before approval.'], 409);
+        }
+
+        $this->completeUserTimelineStep($user, 'admin_approved', ['approved_by' => $adminId]);
+        $this->audit($adminId, 'admin.user_approved', 'user', (string) $user, [], $request);
+
+        try {
+            $record->notify(new StaffAccessApprovedNotification);
+        } catch (Throwable $exception) {
+            Log::error('Staff access approval email could not be sent.', [
+                'user_id' => $user,
+                'exception_type' => $exception::class,
+                'message' => $this->redactMailFailure($exception->getMessage(), $record->email),
+            ]);
+
+            return response()->json([
+                'message' => 'User details were approved, but the access email could not be sent. Retry approval to send the email.',
+                'data' => $this->userData($record),
+                'access_email_sent' => false,
+            ], 202);
+        }
+
+        DB::transaction(function () use ($record, $user, $adminId, $request): void {
+            $record->forceFill(['status' => 'active'])->save();
+            $this->completeUserTimelineStep($user, 'user_verified', ['verified_by' => $adminId]);
+            $this->completeUserTimelineStep($user, 'platform_access', ['enabled_by' => $adminId]);
+            $this->audit($adminId, 'admin.user_verified', 'user', (string) $user, [], $request);
+            $this->audit($adminId, 'admin.user_access_enabled', 'user', (string) $user, [], $request);
+        });
+
+        return response()->json([
+            'message' => 'User approved, verified, and access enabled. The user has been emailed.',
+            'data' => $this->userData($record->fresh()),
+            'access_email_sent' => true,
+        ]);
     }
 
     public function updateUser(Request $request, int $user): JsonResponse
@@ -185,17 +382,26 @@ class AdminOperationsController extends Controller
         if (! $record) {
             return response()->json(['message' => 'User not found.'], 404);
         }
-        $v = $request->validate(['name' => ['sometimes', 'required', 'string', 'min:2', 'max:120'], 'email' => ['sometimes', 'nullable', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user)], 'phone' => ['sometimes', 'nullable', 'string', 'max:25', Rule::unique('users', 'phone')->ignore($user)], 'status' => ['sometimes', 'required', Rule::in(['active', 'inactive', 'suspended'])], 'role_ids' => ['sometimes', 'array'], 'role_ids.*' => ['integer', 'distinct', 'exists:roles,id']]);
+        $v = $request->validate(['name' => ['sometimes', 'required', 'string', 'min:2', 'max:120'], 'email' => ['sometimes', 'nullable', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user)], 'phone' => ['sometimes', 'nullable', 'string', 'max:25', Rule::unique('users', 'phone')->ignore($user)], 'status' => ['sometimes', 'required', Rule::in(['active', 'inactive', 'suspended'])], 'role_ids' => ['sometimes', 'array'], 'role_ids.*' => ['integer', 'distinct', 'exists:roles,id'], 'scope_type' => ['sometimes', 'nullable', 'string', 'max:40'], 'scope_id' => ['sometimes', 'nullable', 'integer'], 'mfa_required' => ['sometimes', 'boolean']]);
         if ($user === $adminId && isset($v['status']) && $v['status'] !== 'active') {
             return response()->json(['message' => 'You cannot deactivate your own account.'], 422);
         }
+        if ($record->status === 'pending_verification' && ($v['status'] ?? null) === 'active') {
+            return response()->json(['message' => 'Approve the completed onboarding flow to enable this user account.'], 409);
+        }
+        if ($record->status === 'pending_verification' && ($v['mfa_required'] ?? true) === false) {
+            return response()->json(['message' => 'MFA is required to complete staff onboarding.'], 409);
+        }
         DB::transaction(function () use ($record, $v, $adminId, $request, $user): void {
-            $record->fill(array_intersect_key($v, array_flip(['name', 'email', 'phone', 'status'])))->save();
+            $record->fill(array_intersect_key($v, array_flip(['name', 'email', 'phone', 'status', 'mfa_required'])))->save();
             if (array_key_exists('role_ids', $v)) {
+                $currentScope = DB::table('role_assignments')->where('user_id', $user)->where(fn (Builder $q) => $q->whereNull('ends_at')->orWhere('ends_at', '>', now()))->orderByDesc('id')->first(['scope_type', 'scope_id']);
                 DB::table('role_assignments')->where('user_id', $user)->where(fn (Builder $q) => $q->whereNull('ends_at')->orWhere('ends_at', '>', now()))->update(['ends_at' => now(), 'updated_at' => now()]);
                 foreach ($v['role_ids'] as $roleId) {
-                    DB::table('role_assignments')->insert(['user_id' => $user, 'role_id' => $roleId, 'assigned_by' => $adminId, 'starts_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+                    DB::table('role_assignments')->insert(['user_id' => $user, 'role_id' => $roleId, 'scope_type' => array_key_exists('scope_type', $v) ? $v['scope_type'] : $currentScope?->scope_type, 'scope_id' => array_key_exists('scope_id', $v) ? $v['scope_id'] : $currentScope?->scope_id, 'assigned_by' => $adminId, 'starts_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
                 }
+            } elseif (array_key_exists('scope_type', $v) || array_key_exists('scope_id', $v)) {
+                DB::table('role_assignments')->where('user_id', $user)->where(fn (Builder $q) => $q->whereNull('ends_at')->orWhere('ends_at', '>', now()))->update(array_intersect_key($v, array_flip(['scope_type', 'scope_id'])) + ['updated_at' => now()]);
             }
             $this->audit($adminId, 'admin.user_updated', 'user', (string) $user, ['fields' => array_keys($v)], $request);
         });
@@ -208,7 +414,7 @@ class AdminOperationsController extends Controller
         if (! $this->isAdmin((int) $request->user()->id)) {
             return response()->json(['message' => 'Admin access is required.'], 403);
         }
-        $roles = DB::table('roles')->where('is_active', true)->orderBy('name')->get(['id', 'code', 'name', 'description'])->map(fn (object $r): array => ['id' => (int) $r->id, 'code' => $r->code, 'name' => $r->name, 'description' => $r->description, 'permissions' => DB::table('role_permissions')->join('permissions', 'permissions.id', '=', 'role_permissions.permission_id')->where('role_permissions.role_id', $r->id)->orderBy('permissions.name')->get(['permissions.id', 'permissions.code', 'permissions.name', 'permissions.description'])]);
+        $roles = DB::table('roles')->where('is_active', true)->orderBy('name')->get(['id', 'code', 'name', 'description', 'scope'])->map(fn (object $r): array => ['id' => (int) $r->id, 'code' => $r->code, 'name' => $r->name, 'description' => $r->description, 'scope' => $r->scope, 'permissions' => DB::table('role_permissions')->join('permissions', 'permissions.id', '=', 'role_permissions.permission_id')->where('role_permissions.role_id', $r->id)->orderBy('permissions.name')->get(['permissions.id', 'permissions.code', 'permissions.name', 'permissions.description'])]);
 
         return response()->json(['data' => ['permissions' => DB::table('permissions')->orderBy('name')->get(['id', 'code', 'name', 'description']), 'roles' => $roles]]);
     }
@@ -232,6 +438,41 @@ class AdminOperationsController extends Controller
         });
 
         return response()->json(['message' => 'Role permissions updated.']);
+    }
+
+    public function storeRole(Request $request): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $values = $request->validate(['code' => ['required', 'string', 'max:50', 'alpha_dash', 'unique:roles,code'], 'name' => ['required', 'string', 'max:100'], 'description' => ['nullable', 'string', 'max:255'], 'scope' => ['nullable', Rule::in(['all_regions', 'assigned_regions', 'own_records', 'national_read_only'])], 'permission_ids' => ['sometimes', 'array'], 'permission_ids.*' => ['integer', 'distinct', 'exists:permissions,id']]);
+        $roleId = DB::transaction(function () use ($values, $request): int {
+            $id = ((int) DB::table('roles')->max('id')) + 1;
+            DB::table('roles')->insert(['id' => $id, 'code' => $values['code'], 'name' => $values['name'], 'description' => $values['description'] ?? null, 'scope' => $values['scope'] ?? null, 'is_active' => true, 'created_at' => now(), 'updated_at' => now()]);
+            foreach ($values['permission_ids'] ?? [] as $permissionId) {
+                DB::table('role_permissions')->insert(['role_id' => $id, 'permission_id' => $permissionId, 'created_at' => now()]);
+            }
+            $this->audit((int) $request->user()->id, 'admin.role_created', 'role', (string) $id, ['code' => $values['code']], $request);
+
+            return $id;
+        });
+
+        return response()->json(['data' => DB::table('roles')->where('id', $roleId)->first()], 201);
+    }
+
+    public function updateRole(Request $request, int $role): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        if (! DB::table('roles')->where('id', $role)->exists()) {
+            return response()->json(['message' => 'Role not found.'], 404);
+        }
+        $values = $request->validate(['name' => ['sometimes', 'required', 'string', 'max:100'], 'description' => ['sometimes', 'nullable', 'string', 'max:255'], 'scope' => ['sometimes', 'nullable', Rule::in(['all_regions', 'assigned_regions', 'own_records', 'national_read_only'])], 'is_active' => ['sometimes', 'boolean']]);
+        DB::table('roles')->where('id', $role)->update($values + ['updated_at' => now()]);
+        $this->audit((int) $request->user()->id, 'admin.role_updated', 'role', (string) $role, ['fields' => array_keys($values)], $request);
+
+        return response()->json(['data' => DB::table('roles')->where('id', $role)->first()]);
     }
 
     public function auditEvents(Request $request): JsonResponse
@@ -296,7 +537,9 @@ class AdminOperationsController extends Controller
             $current = DB::table('business_settings')->where('scope_type', 'specialist_routing')->whereNull('scope_id')
                 ->where('setting_key', 'routing_rules')->where(fn (Builder $q) => $q->whereNull('effective_to')->orWhere('effective_to', '>', $now))
                 ->orderByDesc('version')->lockForUpdate()->first();
-            if ($current) DB::table('business_settings')->where('id', $current->id)->update(['effective_to' => $now, 'updated_at' => $now]);
+            if ($current) {
+                DB::table('business_settings')->where('id', $current->id)->update(['effective_to' => $now, 'updated_at' => $now]);
+            }
 
             return DB::table('business_settings')->insertGetId([
                 'scope_type' => 'specialist_routing', 'scope_id' => null, 'setting_key' => 'routing_rules',
@@ -436,8 +679,100 @@ class AdminOperationsController extends Controller
     private function userData(object $user): array
     {
         $id = (int) $user->id;
+        $timeline = $this->userTimeline($id, (string) $user->status);
+        $lastActiveAt = DB::table('personal_access_tokens')->where('tokenable_type', User::class)->where('tokenable_id', $id)->max('last_used_at');
+        $scope = DB::table('role_assignments')->where('user_id', $id)->where(fn (Builder $q) => $q->whereNull('starts_at')->orWhere('starts_at', '<=', now()))->where(fn (Builder $q) => $q->whereNull('ends_at')->orWhere('ends_at', '>', now()))->orderByDesc('id')->first(['scope_type', 'scope_id']);
+        $scopeName = $scope?->scope_type === 'region' && $scope->scope_id !== null
+            ? DB::table('regions')->where('id', $scope->scope_id)->value('name')
+            : $scope?->scope_type;
 
-        return ['id' => $id, 'name' => $user->name, 'email' => $user->email, 'phone' => $user->phone, 'status' => $user->status, 'preferred_locale_id' => $user->preferred_locale_id ?? null, 'created_at' => $user->created_at, 'roles' => DB::table('role_assignments')->join('roles', 'roles.id', '=', 'role_assignments.role_id')->where('role_assignments.user_id', $id)->where(fn (Builder $q) => $q->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now()))->where(fn (Builder $q) => $q->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now()))->orderBy('roles.name')->get(['roles.id', 'roles.code', 'roles.name'])];
+        return ['id' => $id, 'name' => $user->name, 'email' => $user->email, 'phone' => $user->phone, 'status' => $user->status, 'mfa_required' => (bool) ($user->mfa_required ?? false), 'scope_type' => $scope?->scope_type, 'scope_id' => $scope?->scope_id === null ? null : (int) $scope->scope_id, 'scope_name' => $scopeName, 'last_active_at' => $lastActiveAt, 'preferred_locale_id' => $user->preferred_locale_id ?? null, 'created_at' => $user->created_at, 'roles' => DB::table('role_assignments')->join('roles', 'roles.id', '=', 'role_assignments.role_id')->where('role_assignments.user_id', $id)->where(fn (Builder $q) => $q->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now()))->where(fn (Builder $q) => $q->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now()))->orderBy('roles.name')->get(['roles.id', 'roles.code', 'roles.name', 'role_assignments.scope_type', 'role_assignments.scope_id']), 'timeline' => $timeline];
+    }
+
+    /** @return list<array{step: string, label: string, status: string, completed_at: ?string, details: ?array}> */
+    private function userTimeline(int $userId, string $status): array
+    {
+        if (! $this->isStaffUser($userId)) {
+            return [];
+        }
+        $this->initializeUserTimeline($userId);
+        if ($status === 'active') {
+            $access = DB::table('user_onboarding_steps')->where('user_id', $userId)->where('step_key', 'platform_access')->first();
+            if ($access && $access->status !== 'done') {
+                $this->completeUserTimelineStep($userId, 'platform_access', ['source' => 'Account was already active when timeline tracking was added.']);
+            }
+        }
+        $labels = [
+            'invitation_sent' => 'Admin created user and sent invitation',
+            'password_changed' => 'User set password from email',
+            'mfa_enabled' => 'User enabled MFA',
+            'admin_approved' => 'Admin approved user details',
+            'user_verified' => 'User verified',
+            'platform_access' => 'User can access the platform',
+        ];
+
+        return DB::table('user_onboarding_steps')->where('user_id', $userId)->orderBy('id')->get()->map(fn (object $step): array => [
+            'step' => $step->step_key,
+            'label' => $labels[$step->step_key] ?? $step->step_key,
+            'status' => $step->status,
+            'completed_at' => $step->completed_at,
+            'details' => $step->details === null ? null : json_decode($step->details, true),
+        ])->all();
+    }
+
+    private function initializeUserTimeline(int $userId): void
+    {
+        if (! $this->isStaffUser($userId)) {
+            return;
+        }
+        $now = now();
+        foreach (['invitation_sent', 'password_changed', 'mfa_enabled', 'admin_approved', 'user_verified', 'platform_access'] as $step) {
+            DB::table('user_onboarding_steps')->insertOrIgnore([
+                'user_id' => $userId,
+                'step_key' => $step,
+                'status' => 'pending',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+    }
+
+    /** @param array<string, mixed> $details */
+    private function completeUserTimelineStep(int $userId, string $step, array $details = []): void
+    {
+        $this->initializeUserTimeline($userId);
+        $record = DB::table('user_onboarding_steps')->where('user_id', $userId)->where('step_key', $step)->first();
+        if (! $record || $record->status === 'done') {
+            return;
+        }
+        DB::table('user_onboarding_steps')->where('id', $record->id)->update([
+            'status' => 'done',
+            'completed_at' => now(),
+            'details' => $details === [] ? null : json_encode($details, JSON_THROW_ON_ERROR),
+            'updated_at' => now(),
+        ]);
+    }
+
+    private function isStaffUser(int $userId): bool
+    {
+        return DB::table('role_assignments')->join('roles', 'roles.id', '=', 'role_assignments.role_id')
+            ->where('role_assignments.user_id', $userId)
+            ->where('roles.is_active', true)
+            ->whereNotIn('roles.code', ['patient', 'cardiologist'])
+            ->where(fn (Builder $query) => $query->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now()))
+            ->where(fn (Builder $query) => $query->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now()))
+            ->exists();
+    }
+
+    private function redactMailFailure(string $message, string $recipient): string
+    {
+        $sensitiveValues = array_filter([
+            $recipient,
+            (string) config('mail.mailers.smtp.username'),
+            (string) config('mail.mailers.smtp.password'),
+        ]);
+
+        return Str::replace($sensitiveValues, '[redacted]', $message);
     }
 
     /** @param array<string, mixed> $details */

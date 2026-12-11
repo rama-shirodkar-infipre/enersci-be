@@ -62,6 +62,17 @@ class AuthController extends Controller
             ->first();
 
         if (! $user || ! Hash::check($validated['password'], $user->password) || $user->status !== 'active') {
+            if ($user && Hash::check($validated['password'], $user->password) && $user->status === 'pending_verification') {
+                $passwordStepDone = DB::table('user_onboarding_steps')
+                    ->where('user_id', $user->id)
+                    ->where('step_key', 'password_changed')
+                    ->where('status', 'done')
+                    ->exists();
+                if ($passwordStepDone) {
+                    return $this->tokenResponse($user, $validated['device_name'] ?? 'onboarding', 200, ['onboarding']);
+                }
+            }
+
             return response()->json([
                 'message' => 'The provided credentials are incorrect.',
             ], 401);
@@ -103,9 +114,46 @@ class AuthController extends Controller
         return response()->json(['message' => 'Logged out successfully.']);
     }
 
-    private function tokenResponse(User $user, string $deviceName, int $status = 200): JsonResponse
+    public function completeOnboardingMfa(Request $request): JsonResponse
     {
-        $token = $user->createToken($deviceName)->plainTextToken;
+        $request->validate(['enabled' => ['required', 'accepted']]);
+        $user = $request->user();
+        if ($user->status !== 'pending_verification') {
+            return response()->json(['message' => 'MFA onboarding confirmation is only available to invited users.'], 409);
+        }
+
+        $passwordStepDone = DB::table('user_onboarding_steps')
+            ->where('user_id', $user->id)
+            ->where('step_key', 'password_changed')
+            ->where('status', 'done')
+            ->exists();
+        if (! $passwordStepDone) {
+            return response()->json(['message' => 'Set your password before confirming MFA setup.'], 409);
+        }
+
+        DB::table('user_onboarding_steps')->where('user_id', $user->id)->where('step_key', 'mfa_enabled')->update([
+            'status' => 'done',
+            'completed_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('audit_events')->insert([
+            'actor_id' => $user->id,
+            'action' => 'user.onboarding_mfa_enabled',
+            'resource_type' => 'user',
+            'resource_id' => (string) $user->id,
+            'purpose' => 'Complete account onboarding',
+            'ip_address' => $request->ip(),
+            'trace_id' => $request->header('X-Trace-Id'),
+            'created_at' => now(),
+        ]);
+        $request->user()->currentAccessToken()?->delete();
+
+        return response()->json(['message' => 'MFA onboarding step recorded. Your account will remain pending until an administrator approves it.']);
+    }
+
+    private function tokenResponse(User $user, string $deviceName, int $status = 200, array $abilities = ['*']): JsonResponse
+    {
+        $token = $user->createToken($deviceName, $abilities)->plainTextToken;
         $roles = DB::table('role_assignments')
             ->join('roles', 'roles.id', '=', 'role_assignments.role_id')
             ->where('role_assignments.user_id', $user->id)

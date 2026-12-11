@@ -77,7 +77,7 @@ class AdminAccountController extends Controller
             return response()->json(['message' => 'Admin access is required.'], 403);
         }
 
-        $roles = DB::table('roles')->where('is_active', true)->orderBy('id')->get(['id', 'code', 'name', 'description']);
+        $roles = DB::table('roles')->where('is_active', true)->orderBy('id')->get(['id', 'code', 'name', 'description', 'scope']);
 
         return response()->json(['data' => $roles]);
     }
