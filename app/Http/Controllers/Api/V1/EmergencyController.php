@@ -1041,8 +1041,8 @@ class EmergencyController extends Controller
             ]);
         $data['referrals'] = DB::table('referrals')
             ->leftJoin('facilities', 'facilities.id', '=', 'referrals.destination_facility_id')
-            ->where('emergency_case_id', $caseId)
-            ->orderByDesc('id')
+            ->where('referrals.emergency_case_id', $caseId)
+            ->orderByDesc('referrals.id')
             ->get(['referrals.id', 'referrals.destination_facility_id', 'facilities.name as facility_name', 'referrals.status', 'referrals.created_at'])
             ->map(fn (object $item): array => [
                 'id' => (int) $item->id,
@@ -1053,9 +1053,9 @@ class EmergencyController extends Controller
             ])->all();
         $data['events'] = DB::table('emergency_case_events')
             ->leftJoin('users as event_actors', 'event_actors.id', '=', 'emergency_case_events.actor_id')
-            ->where('emergency_case_id', $caseId)
-            ->orderBy('id')
-            ->get(['event_type', 'actor_id', 'event_actors.name as actor_name', 'details', 'emergency_case_events.created_at'])
+            ->where('emergency_case_events.emergency_case_id', $caseId)
+            ->orderBy('emergency_case_events.id')
+            ->get(['emergency_case_events.event_type', 'emergency_case_events.actor_id', 'event_actors.name as actor_name', 'emergency_case_events.details', 'emergency_case_events.created_at'])
             ->map(fn (object $event): array => [
                 'type' => $event->event_type,
                 'actor_id' => $event->actor_id === null ? null : (int) $event->actor_id,
