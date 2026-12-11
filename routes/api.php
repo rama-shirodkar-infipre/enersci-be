@@ -143,7 +143,10 @@ Route::prefix('v1')->group(function (): void {
             Route::delete('/me/slot-holds/{slotHold}', [ConsultationSchedulingController::class, 'releaseSlot']);
             Route::post('/consultations/{consultation}/cancel', [ConsultationController::class, 'cancel']);
             Route::get('/admin/consultations', [ConsultationController::class, 'adminRequests']);
-            Route::get('/admin/clinical-reports', [AdminOperationsController::class, 'reports']);
+            Route::get('/admin/clinical-reports', [ClinicalReportController::class, 'adminIndex']);
+            Route::get('/admin/clinical-reports/{report}/history', [ClinicalReportController::class, 'adminHistory']);
+            Route::get('/admin/clinical-reports/{report}/pdf', [ClinicalReportController::class, 'downloadPdf']);
+            Route::get('/admin/clinical-reports/{report}', [ClinicalReportController::class, 'adminShow']);
             Route::get('/clinician/requests', [ConsultationController::class, 'clinicianRequests']);
             Route::get('/clinician/consultations', [ConsultationController::class, 'clinicianConsultations']);
             Route::post('/consultations/{consultation}/accept', [ConsultationController::class, 'accept']);
