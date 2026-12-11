@@ -69,6 +69,9 @@ Route::prefix('v1')->group(function (): void {
         Route::post('/admin/admins', [AdminAccountController::class, 'createAdmin']);
         Route::post('/admin/coordinators', [AdminAccountController::class, 'createCoordinator']);
         Route::get('/admin/roles', [AdminAccountController::class, 'roles']);
+        Route::get('/admin/specialists', [AdminOperationsController::class, 'specialists']);
+        Route::get('/admin/routing-rules', [AdminOperationsController::class, 'routingRules']);
+        Route::put('/admin/routing-rules', [AdminOperationsController::class, 'saveRoutingRules']);
         Route::get('/admin/clinicians', [AdminOperationsController::class, 'clinicians']);
         Route::get('/admin/clinicians/{clinician}', [AdminOperationsController::class, 'clinician']);
         Route::get('/admin/users', [AdminOperationsController::class, 'users']);
@@ -150,6 +153,7 @@ Route::prefix('v1')->group(function (): void {
         Route::get('/facility/referrals', [FacilityController::class, 'staffReferrals']);
         Route::get('/facility/referrals/{referral}', [FacilityController::class, 'staffReferral']);
         Route::post('/emergencies', [EmergencyController::class, 'store'])->middleware('throttle:10,1');
+        Route::post('/admin/emergencies', [EmergencyController::class, 'adminStore'])->middleware('throttle:10,1');
         Route::get('/me/emergencies', [EmergencyController::class, 'myCases']);
         Route::get('/emergencies/{emergency}', [EmergencyController::class, 'show']);
         Route::get('/clinician/emergencies', [EmergencyController::class, 'clinicianQueue']);
@@ -196,7 +200,14 @@ Route::prefix('v1')->group(function (): void {
         Route::post('/admin/devices/{device}/assignments', [DeviceController::class, 'assignToPatient']);
         Route::post('/admin/device-assignments/{assignment}/release', [DeviceController::class, 'releaseAssignment']);
         Route::get('/admin/ecg-recordings', [EcgRecordingController::class, 'adminIndex']);
+        Route::get('/admin/ecg-recordings/{recording}', [EcgRecordingController::class, 'adminShow']);
+        Route::get('/admin/ecg-monitoring/summary', [EcgRecordingController::class, 'adminMonitoringSummary']);
         Route::get('/admin/emergencies', [EmergencyController::class, 'adminIndex']);
+        Route::get('/admin/emergencies/summary', [EmergencyController::class, 'adminSummary']);
+        Route::get('/admin/emergencies/clinicians', [EmergencyController::class, 'adminAvailableClinicians']);
+        Route::get('/admin/emergencies/export', [EmergencyController::class, 'adminExport']);
+        Route::post('/admin/emergencies/{emergency}/assign', [EmergencyController::class, 'adminAssign']);
+        Route::post('/admin/emergencies/{emergency}/share-ecg', [EmergencyController::class, 'adminShareEcg']);
         Route::get('/admin/referrals', [EmergencyController::class, 'adminReferrals']);
         Route::get('/admin/facilities', [FacilityController::class, 'adminIndex']);
         Route::post('/admin/facilities', [FacilityController::class, 'store']);

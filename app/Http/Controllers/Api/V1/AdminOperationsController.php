@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\SpecialistDirectoryService;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -22,9 +23,47 @@ class AdminOperationsController extends Controller
             ->whereExists(fn (Builder $q) => $q->selectRaw('1')->from('role_assignments')->whereColumn('role_assignments.user_id', 'users.id')->where('role_assignments.role_id', 4)->where(fn (Builder $a) => $a->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now()))->where(fn (Builder $a) => $a->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now())))
             ->when(isset($filters['status']), fn (Builder $q) => $q->where('clinician_profiles.verification_status', $filters['status']))
             ->when(isset($filters['search']), fn (Builder $q) => $q->where(fn (Builder $s) => $s->where('users.name', 'like', '%'.$filters['search'].'%')->orWhere('users.email', 'like', '%'.$filters['search'].'%')->orWhere('clinician_profiles.public_name', 'like', '%'.$filters['search'].'%')))
-            ->select('users.id', 'users.name', 'users.email', 'users.phone', 'users.status as account_status', 'clinician_profiles.public_name', 'clinician_profiles.professional_title', 'clinician_profiles.region_id', 'clinician_profiles.verification_status', 'clinician_profiles.created_at');
+            ->select('users.id', 'users.name', 'users.email', 'users.phone', 'users.status as account_status', 'clinician_profiles.public_name', 'clinician_profiles.professional_title', 'clinician_profiles.biography', 'clinician_profiles.region_id', 'clinician_profiles.verification_status', 'clinician_profiles.created_at');
 
-        return response()->json($query->orderBy('users.name')->paginate(20));
+        $directory = app(SpecialistDirectoryService::class);
+
+        return response()->json($query->orderBy('users.name')->paginate(20)->through(fn (object $profile): array => $directory->present($profile)));
+    }
+
+    /** Full specialist directory for the Admin Specialist Network screen. */
+    public function specialists(Request $request): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $filters = $request->validate([
+            'service_tier_id' => ['sometimes', 'integer', 'exists:service_tiers,id'],
+            'search' => ['sometimes', 'string', 'max:120'],
+            'page' => ['sometimes', 'integer', 'min:1'],
+        ]);
+        $query = DB::table('clinician_profiles')->join('users', 'users.id', '=', 'clinician_profiles.user_id')
+            ->where('users.status', 'active')->where('clinician_profiles.verification_status', 'verified')
+            ->whereExists(fn (Builder $q) => $q->selectRaw('1')->from('role_assignments')->whereColumn('role_assignments.user_id', 'users.id')->where('role_assignments.role_id', 4)
+                ->where(fn (Builder $active) => $active->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now()))
+                ->where(fn (Builder $active) => $active->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now())))
+            ->when(isset($filters['service_tier_id']), fn (Builder $q) => $q->whereExists(fn (Builder $tier) => $tier->selectRaw('1')->from('clinician_service_tiers')
+                ->join('service_tiers', 'service_tiers.id', '=', 'clinician_service_tiers.service_tier_id')
+                ->whereColumn('clinician_service_tiers.clinician_id', 'users.id')->where('clinician_service_tiers.service_tier_id', $filters['service_tier_id'])
+                ->where('clinician_service_tiers.is_active', true)->where('service_tiers.is_enabled', true)
+                ->where(fn (Builder $dates) => $dates->whereNull('clinician_service_tiers.eligible_from')->orWhere('clinician_service_tiers.eligible_from', '<=', now()->toDateString()))
+                ->where(fn (Builder $dates) => $dates->whereNull('clinician_service_tiers.eligible_to')->orWhere('clinician_service_tiers.eligible_to', '>=', now()->toDateString()))))
+            ->when(isset($filters['search']), fn (Builder $q) => $q->where(fn (Builder $s) => $s->where('users.name', 'like', '%'.$filters['search'].'%')
+                ->orWhere('users.email', 'like', '%'.$filters['search'].'%')->orWhere('users.phone', 'like', '%'.$filters['search'].'%')
+                ->orWhere('clinician_profiles.public_name', 'like', '%'.$filters['search'].'%')
+                ->orWhere('clinician_profiles.professional_title', 'like', '%'.$filters['search'].'%')
+                ->orWhereExists(fn (Builder $region) => $region->selectRaw('1')->from('regions')->whereColumn('regions.id', 'clinician_profiles.region_id')->where('regions.name', 'like', '%'.$filters['search'].'%'))
+                ->orWhereExists(fn (Builder $tier) => $tier->selectRaw('1')->from('clinician_service_tiers')->join('service_tiers', 'service_tiers.id', '=', 'clinician_service_tiers.service_tier_id')->whereColumn('clinician_service_tiers.clinician_id', 'users.id')->where('service_tiers.name', 'like', '%'.$filters['search'].'%'))
+                ->orWhereExists(fn (Builder $spec) => $spec->selectRaw('1')->from('clinician_specialties')->join('specialties', 'specialties.id', '=', 'clinician_specialties.specialty_id')->whereColumn('clinician_specialties.clinician_id', 'users.id')->where('specialties.name', 'like', '%'.$filters['search'].'%'))
+                ->orWhereExists(fn (Builder $lang) => $lang->selectRaw('1')->from('clinician_languages')->join('languages', 'languages.id', '=', 'clinician_languages.language_id')->whereColumn('clinician_languages.clinician_id', 'users.id')->where('languages.name', 'like', '%'.$filters['search'].'%'))))
+            ->select('users.id', 'users.name', 'users.email', 'users.phone', 'users.status as account_status', 'clinician_profiles.public_name', 'clinician_profiles.professional_title', 'clinician_profiles.biography', 'clinician_profiles.region_id', 'clinician_profiles.verification_status');
+        $directory = app(SpecialistDirectoryService::class);
+
+        return response()->json($query->distinct()->orderBy('users.name')->paginate(20)->through(fn (object $profile): array => $directory->present($profile)));
     }
 
     public function clinician(Request $request, int $clinician): JsonResponse
@@ -36,9 +75,7 @@ class AdminOperationsController extends Controller
         if (! $profile) {
             return response()->json(['message' => 'Clinician profile not found.'], 404);
         }
-        $profile->specialties = DB::table('clinician_specialties')->join('specialties', 'specialties.id', '=', 'clinician_specialties.specialty_id')->where('clinician_id', $clinician)->get(['specialties.id', 'specialties.code', 'specialties.name']);
-        $profile->languages = DB::table('clinician_languages')->join('languages', 'languages.id', '=', 'clinician_languages.language_id')->where('clinician_id', $clinician)->get(['languages.id', 'languages.code', 'languages.name']);
-        $profile->service_tiers = DB::table('clinician_service_tiers')->join('service_tiers', 'service_tiers.id', '=', 'clinician_service_tiers.service_tier_id')->where('clinician_id', $clinician)->get(['service_tiers.id', 'service_tiers.code', 'service_tiers.name', 'clinician_service_tiers.eligible_from', 'clinician_service_tiers.eligible_to', 'clinician_service_tiers.is_active']);
+        $profile = (object) array_merge((array) $profile, app(SpecialistDirectoryService::class)->present($profile));
         $profile->credentials = DB::table('clinician_credentials')
             ->where('clinician_id', $clinician)
             ->orderByDesc('created_at')
@@ -206,6 +243,71 @@ class AdminOperationsController extends Controller
         $q = DB::table('audit_events')->leftJoin('users', 'users.id', '=', 'audit_events.actor_id')->when(isset($f['actor_id']), fn (Builder $q) => $q->where('audit_events.actor_id', $f['actor_id']))->when(isset($f['action']), fn (Builder $q) => $q->where('audit_events.action', $f['action']))->when(isset($f['resource_type']), fn (Builder $q) => $q->where('audit_events.resource_type', $f['resource_type']))->when(isset($f['resource_id']), fn (Builder $q) => $q->where('audit_events.resource_id', $f['resource_id']))->when(isset($f['from']), fn (Builder $q) => $q->where('audit_events.created_at', '>=', $f['from']))->when(isset($f['to']), fn (Builder $q) => $q->where('audit_events.created_at', '<=', $f['to']))->select('audit_events.*', 'users.name as actor_name', 'users.email as actor_email');
 
         return response()->json($q->orderByDesc('audit_events.created_at')->paginate(50));
+    }
+
+    public function routingRules(Request $request): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $record = DB::table('business_settings')->where('scope_type', 'specialist_routing')->whereNull('scope_id')
+            ->where('setting_key', 'routing_rules')
+            ->where(fn (Builder $q) => $q->whereNull('effective_from')->orWhere('effective_from', '<=', now()))
+            ->where(fn (Builder $q) => $q->whereNull('effective_to')->orWhere('effective_to', '>', now()))
+            ->orderByDesc('version')->first();
+        $rules = $record ? json_decode($record->setting_value, true) : null;
+        if (! is_array($rules)) {
+            $tiers = DB::table('service_tiers')->where('is_enabled', true)->orderBy('id')->pluck('id');
+            $rules = [
+                'initial_tier_id' => $tiers->first() === null ? null : (int) $tiers->first(),
+                'critical_tier_id' => $tiers->last() === null ? null : (int) $tiers->last(),
+                'max_acceptance_minutes' => 5,
+                'fallback_action' => 'escalate_to_coordinator',
+            ];
+        }
+
+        return response()->json(['data' => $rules, 'version' => $record ? (int) $record->version : 0]);
+    }
+
+    public function saveRoutingRules(Request $request): JsonResponse
+    {
+        $adminId = (int) $request->user()->id;
+        if (! $this->isAdmin($adminId)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $values = $request->validate([
+            'initial_tier_id' => ['required', 'integer', 'exists:service_tiers,id'],
+            'critical_tier_id' => ['required', 'integer', 'exists:service_tiers,id'],
+            'max_acceptance_minutes' => ['required', 'integer', 'min:1', 'max:1440'],
+            'fallback_action' => ['required', 'string', 'min:2', 'max:120'],
+        ]);
+        if (! DB::table('service_tiers')->where('id', $values['initial_tier_id'])->where('is_enabled', true)->exists()
+            || ! DB::table('service_tiers')->where('id', $values['critical_tier_id'])->where('is_enabled', true)->exists()) {
+            return response()->json(['message' => 'Both routing tiers must be enabled.'], 422);
+        }
+        $now = now();
+        $data = [
+            'initial_tier_id' => (int) $values['initial_tier_id'],
+            'critical_tier_id' => (int) $values['critical_tier_id'],
+            'max_acceptance_minutes' => (int) $values['max_acceptance_minutes'],
+            'fallback_action' => trim($values['fallback_action']),
+        ];
+        $id = DB::transaction(function () use ($adminId, $data, $now): int {
+            $current = DB::table('business_settings')->where('scope_type', 'specialist_routing')->whereNull('scope_id')
+                ->where('setting_key', 'routing_rules')->where(fn (Builder $q) => $q->whereNull('effective_to')->orWhere('effective_to', '>', $now))
+                ->orderByDesc('version')->lockForUpdate()->first();
+            if ($current) DB::table('business_settings')->where('id', $current->id)->update(['effective_to' => $now, 'updated_at' => $now]);
+
+            return DB::table('business_settings')->insertGetId([
+                'scope_type' => 'specialist_routing', 'scope_id' => null, 'setting_key' => 'routing_rules',
+                'setting_value' => json_encode($data, JSON_THROW_ON_ERROR), 'version' => ((int) ($current->version ?? 0)) + 1,
+                'effective_from' => $now, 'effective_to' => null, 'changed_by' => $adminId,
+                'reason' => 'Updated Specialist Network routing rules', 'created_at' => $now, 'updated_at' => $now,
+            ]);
+        });
+        $this->audit($adminId, 'admin.specialist_routing_rules_updated', 'business_setting', (string) $id, $data, $request);
+
+        return response()->json(['data' => $data, 'version' => DB::table('business_settings')->where('id', $id)->value('version')]);
     }
 
     public function settings(Request $request): JsonResponse

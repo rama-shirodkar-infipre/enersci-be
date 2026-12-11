@@ -205,6 +205,8 @@ class EcgSharingController extends Controller
                 'name' => $grant->category_name,
             ],
             'resource' => ['type' => $grant->resource_type, 'id' => (int) $grant->resource_id],
+            'emergency_case_id' => $grant->emergency_case_id === null ? null : (int) $grant->emergency_case_id,
+            'purpose' => $grant->purpose,
             'expires_at' => $grant->expires_at,
             'revoked_at' => $grant->revoked_at,
             'created_at' => $grant->created_at,

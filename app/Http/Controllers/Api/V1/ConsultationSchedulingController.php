@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\SpecialistDirectoryService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -11,57 +12,36 @@ use Illuminate\Validation\ValidationException;
 
 class ConsultationSchedulingController extends Controller
 {
-    /** List verified cardiologists who match a service tier's specialties. */
+    /** List verified specialists across all service tiers or a selected tier. */
     public function specialists(Request $request): JsonResponse
     {
         $filters = $request->validate([
-            'service_tier_id' => ['required', 'integer', 'exists:service_tiers,id'],
+            'service_tier_id' => ['sometimes', 'integer', 'exists:service_tiers,id'],
             'specialty_id' => ['sometimes', 'integer', 'exists:specialties,id'],
+            'search' => ['sometimes', 'string', 'max:120'],
+            'page' => ['sometimes', 'integer', 'min:1'],
         ]);
-
-        $tierId = (int) $filters['service_tier_id'];
-        $specialtyIds = DB::table('service_tier_specialties')
-            ->where('service_tier_id', $tierId)
-            ->pluck('specialty_id');
-
-        if (isset($filters['specialty_id'])) {
-            $specialtyIds = $specialtyIds->intersect([(int) $filters['specialty_id']]);
-        }
-
-        if ($specialtyIds->isEmpty()) {
-            return response()->json(['data' => []]);
-        }
-
-        $doctors = DB::table('clinician_profiles')
-            ->join('users', 'users.id', '=', 'clinician_profiles.user_id')
-            ->join('role_assignments', 'role_assignments.user_id', '=', 'users.id')
-            ->join('clinician_service_tiers', 'clinician_service_tiers.clinician_id', '=', 'users.id')
-            ->join('clinician_specialties', 'clinician_specialties.clinician_id', '=', 'users.id')
-            ->join('specialties', 'specialties.id', '=', 'clinician_specialties.specialty_id')
-            ->where('clinician_profiles.verification_status', 'verified')
-            ->where('users.status', 'active')
-            ->where('role_assignments.role_id', 4)
-            ->where(function ($query): void {
-                $query->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now());
+        $query = DB::table('clinician_profiles')->join('users', 'users.id', '=', 'clinician_profiles.user_id')
+            ->where('clinician_profiles.verification_status', 'verified')->where('users.status', 'active')
+            ->whereExists(fn ($q) => $q->selectRaw('1')->from('role_assignments')->whereColumn('role_assignments.user_id', 'users.id')->where('role_assignments.role_id', 4)
+                ->where(fn ($active) => $active->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now()))
+                ->where(fn ($active) => $active->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now())))
+            ->when(isset($filters['service_tier_id']), function ($q) use ($filters): void {
+                $q->whereExists(fn ($tier) => $tier->selectRaw('1')->from('clinician_service_tiers')->join('service_tiers', 'service_tiers.id', '=', 'clinician_service_tiers.service_tier_id')
+                    ->whereColumn('clinician_service_tiers.clinician_id', 'users.id')->where('clinician_service_tiers.service_tier_id', $filters['service_tier_id'])
+                    ->where('clinician_service_tiers.is_active', true)->where('service_tiers.is_enabled', true)
+                    ->where(fn ($dates) => $dates->whereNull('clinician_service_tiers.eligible_from')->orWhere('clinician_service_tiers.eligible_from', '<=', now()->toDateString()))
+                    ->where(fn ($dates) => $dates->whereNull('clinician_service_tiers.eligible_to')->orWhere('clinician_service_tiers.eligible_to', '>=', now()->toDateString())));
+                $q->whereExists(fn ($match) => $match->selectRaw('1')->from('service_tier_specialties')->join('clinician_specialties', 'clinician_specialties.specialty_id', '=', 'service_tier_specialties.specialty_id')
+                    ->whereColumn('clinician_specialties.clinician_id', 'users.id')->where('service_tier_specialties.service_tier_id', $filters['service_tier_id'])
+                    ->when(isset($filters['specialty_id']), fn ($specialty) => $specialty->where('service_tier_specialties.specialty_id', $filters['specialty_id'])));
             })
-            ->where(function ($query): void {
-                $query->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now());
-            })
-            ->where('clinician_service_tiers.service_tier_id', $tierId)
-            ->where('clinician_service_tiers.is_active', true)
-            ->where(function ($query): void {
-                $query->whereNull('clinician_service_tiers.eligible_from')->orWhere('clinician_service_tiers.eligible_from', '<=', now()->toDateString());
-            })
-            ->where(function ($query): void {
-                $query->whereNull('clinician_service_tiers.eligible_to')->orWhere('clinician_service_tiers.eligible_to', '>=', now()->toDateString());
-            })
-            ->whereIn('clinician_specialties.specialty_id', $specialtyIds)
-            ->select('users.id', 'clinician_profiles.public_name', 'clinician_profiles.professional_title', 'clinician_profiles.biography')
-            ->distinct()
-            ->orderBy('clinician_profiles.public_name')
-            ->get();
+            ->when(! isset($filters['service_tier_id']) && isset($filters['specialty_id']), fn ($q) => $q->whereExists(fn ($specialty) => $specialty->selectRaw('1')->from('clinician_specialties')->whereColumn('clinician_specialties.clinician_id', 'users.id')->where('clinician_specialties.specialty_id', $filters['specialty_id'])))
+            ->when(isset($filters['search']), fn ($q) => $q->where(fn ($s) => $s->where('users.name', 'like', '%'.$filters['search'].'%')->orWhere('clinician_profiles.public_name', 'like', '%'.$filters['search'].'%')->orWhere('clinician_profiles.professional_title', 'like', '%'.$filters['search'].'%')))
+            ->select('users.id', 'users.name', 'users.email', 'users.phone', 'users.status as account_status', 'clinician_profiles.public_name', 'clinician_profiles.professional_title', 'clinician_profiles.biography', 'clinician_profiles.region_id', 'clinician_profiles.verification_status');
+        $directory = app(SpecialistDirectoryService::class);
 
-        return response()->json(['data' => $doctors]);
+        return response()->json($query->orderBy('clinician_profiles.public_name')->paginate(20)->through(fn (object $profile): array => $directory->present($profile)));
     }
 
     /** Show available appointment starts for one verified doctor on one date. */

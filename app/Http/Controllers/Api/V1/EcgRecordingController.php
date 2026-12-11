@@ -58,6 +58,9 @@ class EcgRecordingController extends Controller
             if (empty($validated['purpose'])) {
                 return response()->json(['message' => 'Add a purpose for viewing this shared ECG recording.'], 422);
             }
+            if (! $this->matchesSharePurpose($shareGrant, $validated['purpose'])) {
+                return response()->json(['message' => 'This ECG share is limited to the purpose recorded on the grant.'], 403);
+            }
             $this->recordShareAccess((int) $shareGrant->id, $userId, 'view metadata: '.$validated['purpose']);
         }
 
@@ -81,6 +84,7 @@ class EcgRecordingController extends Controller
             ->where('share_grants.resource_type', 'ecg_recording')
             ->where('share_data_categories.code', 'ecg_waveform')
             ->where('share_data_categories.is_active', true)
+            ->where(fn ($query) => $query->whereNull('share_grants.purpose')->orWhere('share_grants.purpose', $validated['purpose']))
             ->where('ecg_recordings.state', 'available')
             ->whereNull('share_grants.revoked_at')
             ->where(fn ($query) => $query->whereNull('share_grants.expires_at')->orWhere('share_grants.expires_at', '>', now()))
@@ -122,6 +126,9 @@ class EcgRecordingController extends Controller
             'file_format' => ['required', Rule::in(['csv', 'txt', 'xml', 'json', 'bin', 'dat', 'edf'])],
             'capture_source' => ['required', Rule::in(['device', 'mobile', 'manual_import'])],
             'symptoms' => ['nullable', 'string', 'max:2000'],
+            'heart_rate_bpm' => ['nullable', 'integer', 'between:20,300'],
+            'battery_percent' => ['nullable', 'integer', 'between:0,100'],
+            'quality_percent' => ['nullable', 'numeric', 'between:0,100'],
         ]);
 
         $recordedAt = Carbon::parse($validated['recorded_at'])->utc();
@@ -173,6 +180,9 @@ class EcgRecordingController extends Controller
                 'state' => 'uploading',
                 'capture_source' => $validated['capture_source'],
                 'symptoms' => $validated['symptoms'] ?? null,
+                'heart_rate_bpm' => $validated['heart_rate_bpm'] ?? null,
+                'battery_percent' => $validated['battery_percent'] ?? null,
+                'quality_percent' => $validated['quality_percent'] ?? null,
                 'version' => 1,
                 'created_at' => $now,
                 'updated_at' => $now,
@@ -362,7 +372,7 @@ class EcgRecordingController extends Controller
 
         $filters = $request->validate([
             'state' => ['sometimes', Rule::in(['uploading', 'available', 'failed'])],
-            'signal_quality' => ['sometimes', Rule::in(['pending', 'acceptable', 'poor', 'rejected'])],
+            'signal_quality' => ['sometimes', 'string', 'max:120'],
         ]);
 
         $query = $this->recordingQuery();
@@ -370,15 +380,71 @@ class EcgRecordingController extends Controller
             $query->where('ecg_recordings.state', $filters['state']);
         }
         if (isset($filters['signal_quality'])) {
-            $query->where('ecg_recordings.signal_quality', $filters['signal_quality']);
+            $qualities = array_values(array_unique(array_filter(array_map('trim', explode(',', $filters['signal_quality'])))));
+            validator(['qualities' => $qualities], ['qualities' => ['required', 'array', 'min:1'], 'qualities.*' => [Rule::in(['pending', 'acceptable', 'poor', 'rejected', 'good'])]])->validate();
+            $query->whereIn('ecg_recordings.signal_quality', $qualities);
         }
 
-        return response()->json(
-            $query->orderByDesc('ecg_recordings.recorded_at')
+        $page = $query->orderByDesc('ecg_recordings.recorded_at')
                 ->orderByDesc('ecg_recordings.id')
                 ->paginate(20)
-                ->through(fn (object $recording): array => $this->recordingData($recording)),
-        );
+                ->through(fn (object $recording): array => $this->recordingData($recording, false, true));
+        $pageData = $page->toArray();
+        $pageData['global_counts'] = [
+            'total' => DB::table('ecg_recordings')->count(),
+            'needs_review_count' => DB::table('ecg_recordings')->whereIn('signal_quality', ['poor', 'rejected', 'pending'])->count(),
+            'failed_count' => DB::table('ecg_recordings')->where('state', 'failed')->count(),
+            'uploading_count' => DB::table('ecg_recordings')->where('state', 'uploading')->count(),
+        ];
+
+        return response()->json($pageData);
+    }
+
+    /** Admin detail including waveform manifest, upload attempts and linked consultations. */
+    public function adminShow(Request $request, int $recording): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $record = $this->recordingQuery()->where('ecg_recordings.id', $recording)->first();
+        if (! $record) {
+            return response()->json(['message' => 'ECG recording not found.'], 404);
+        }
+        $data = $this->recordingData($record, true, true);
+        $data['upload_attempts'] = DB::table('ecg_upload_attempts')->where('recording_id', $recording)->orderBy('attempt_number')->get()->map(fn (object $attempt): array => (array) $attempt)->all();
+        $data['consultations'] = DB::table('consultation_ecg_recordings')
+            ->join('consultations', 'consultations.id', '=', 'consultation_ecg_recordings.consultation_id')
+            ->leftJoin('users as clinicians', 'clinicians.id', '=', 'consultations.clinician_id')
+            ->where('consultation_ecg_recordings.recording_id', $recording)
+            ->get(['consultations.id', 'consultations.state', 'consultations.starts_at', 'consultations.ends_at', 'consultations.clinician_id', 'clinicians.name as clinician_name', 'consultation_ecg_recordings.created_at as linked_at'])
+            ->map(fn (object $consultation): array => (array) $consultation)->all();
+
+        return response()->json(['data' => $data]);
+    }
+
+    /** Device connection summary derived from the latest ECG activity and registered device inventory. */
+    public function adminMonitoringSummary(Request $request): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $all = (int) DB::table('devices')->count();
+        $connected = (int) DB::table('devices')->whereExists(fn ($q) => $q->selectRaw('1')->from('ecg_recordings')->whereColumn('ecg_recordings.device_id', 'devices.id')->where('ecg_recordings.recorded_at', '>=', now()->subMinutes(15)))->count();
+        $degraded = (int) DB::table('devices')->whereExists(fn ($q) => $q->selectRaw('1')->from('ecg_recordings')->whereColumn('ecg_recordings.device_id', 'devices.id')->whereBetween('ecg_recordings.recorded_at', [now()->subHours(24), now()->subMinutes(15)]))->whereNotExists(fn ($q) => $q->selectRaw('1')->from('ecg_recordings')->whereColumn('ecg_recordings.device_id', 'devices.id')->where('ecg_recordings.recorded_at', '>=', now()->subMinutes(15)))->count();
+        $offline = max(0, $all - $connected - $degraded);
+        $peakDailyRecordings = (int) DB::table('ecg_recordings')
+            ->where('recorded_at', '>=', now()->subDays(7))
+            ->selectRaw('DATE(recorded_at) as recording_day, COUNT(*) as daily_total')
+            ->groupBy('recording_day')
+            ->orderByDesc('daily_total')
+            ->value('daily_total');
+
+        return response()->json(['data' => [
+            'uptime_percent' => $all ? round((($connected + $degraded) / $all) * 100, 1) : 0,
+            'connected_count' => $connected, 'degraded_count' => $degraded, 'offline_count' => $offline, 'total_devices' => $all,
+            'expected_peak_recordings_per_day' => (int) ceil($peakDailyRecordings * 1.1),
+            'telemetry_basis' => 'Derived from ECG recording activity: connected <=15m, degraded <=24h, offline >24h; expected peak is the highest daily count in the last 7 days plus a 10% capacity buffer. This is activity telemetry, not a gateway heartbeat.',
+        ]]);
     }
 
     /** List ECG recordings attached to a consultation for its patient, doctor, or an admin. */
@@ -439,6 +505,9 @@ class EcgRecordingController extends Controller
             if (empty($validated['purpose'])) {
                 return response()->json(['message' => 'Add a purpose for downloading this shared ECG recording.'], 422);
             }
+            if (! $this->matchesSharePurpose($shareGrant, $validated['purpose'])) {
+                return response()->json(['message' => 'This ECG share is limited to the purpose recorded on the grant.'], 403);
+            }
             $this->recordShareAccess((int) $shareGrant->id, $userId, 'download waveform: '.$validated['purpose']);
         }
 
@@ -491,6 +560,9 @@ class EcgRecordingController extends Controller
         if ($shareGrant && ! $isOwner) {
             if (empty($validated['purpose'])) {
                 return response()->json(['message' => 'Add a purpose for downloading this shared ECG recording.'], 422);
+            }
+            if (! $this->matchesSharePurpose($shareGrant, $validated['purpose'])) {
+                return response()->json(['message' => 'This ECG share is limited to the purpose recorded on the grant.'], 403);
             }
             $this->recordShareAccess((int) $shareGrant->id, $userId, 'download CSV: '.$validated['purpose']);
         }
@@ -642,7 +714,10 @@ class EcgRecordingController extends Controller
             && hash_equals(strtolower($record->checksum), strtolower($manifest['checksum']))
             && $record->file_format === strtolower($manifest['file_format'])
             && $record->capture_source === $manifest['capture_source']
-            && $record->symptoms === ($manifest['symptoms'] ?? null);
+            && $record->symptoms === ($manifest['symptoms'] ?? null)
+            && ($record->heart_rate_bpm === null ? null : (int) $record->heart_rate_bpm) === ($manifest['heart_rate_bpm'] ?? null)
+            && ($record->battery_percent === null ? null : (int) $record->battery_percent) === ($manifest['battery_percent'] ?? null)
+            && ($record->quality_percent === null ? null : (float) $record->quality_percent) === (isset($manifest['quality_percent']) ? (float) $manifest['quality_percent'] : null);
     }
 
     private function fileExtensionMatchesFormat(string $extension, string $format): bool
@@ -667,8 +742,12 @@ class EcgRecordingController extends Controller
             ->leftJoin('device_models', 'device_models.id', '=', 'devices.model_id')
             ->leftJoin('device_vendors', 'device_vendors.id', '=', 'devices.vendor_id')
             ->leftJoin('ecg_device_profiles', 'ecg_device_profiles.id', '=', 'ecg_recordings.device_profile_id')
+            ->leftJoin('users as patients', 'patients.id', '=', 'ecg_recordings.patient_id')
+            ->leftJoin('patient_profiles', 'patient_profiles.user_id', '=', 'patients.id')
+            ->leftJoin('regions', 'regions.id', '=', 'patient_profiles.region_id')
             ->select(
                 'ecg_recordings.*',
+                'patients.name as patient_name', 'patient_profiles.gender as patient_gender', 'patient_profiles.birth_date as patient_birth_date', 'regions.name as patient_region',
                 'devices.id as linked_device_id',
                 'devices.serial_number',
                 'devices.vendor_device_id',
@@ -684,12 +763,15 @@ class EcgRecordingController extends Controller
             );
     }
 
-    private function recordingData(object $recording, bool $includeWaveform = false): array
+    private function recordingData(object $recording, bool $includeWaveform = false, bool $includePatientDetails = false): array
     {
         $data = [
             'id' => (int) $recording->id,
             'recording_uuid' => $recording->recording_uuid,
             'patient_id' => (int) $recording->patient_id,
+            'heart_rate_bpm' => $recording->heart_rate_bpm === null ? null : (int) $recording->heart_rate_bpm,
+            'battery_percent' => $recording->battery_percent === null ? null : (int) $recording->battery_percent,
+            'quality_percent' => $recording->quality_percent === null ? null : (float) $recording->quality_percent,
             'device' => $recording->linked_device_id === null ? null : [
                 'id' => (int) $recording->linked_device_id,
                 'serial_number' => $recording->serial_number,
@@ -728,6 +810,16 @@ class EcgRecordingController extends Controller
             'created_at' => $recording->created_at,
             'updated_at' => $recording->updated_at,
         ];
+
+        if ($includePatientDetails) {
+            $data['patient'] = [
+                'id' => (int) $recording->patient_id,
+                'name' => $recording->patient_name,
+                'gender' => $recording->patient_gender,
+                'birth_date' => $recording->patient_birth_date,
+                'region' => $recording->patient_region,
+            ];
+        }
 
         if ($includeWaveform) {
             $waveform = DB::table('ecg_recording_artifacts')
@@ -831,7 +923,12 @@ class EcgRecordingController extends Controller
             ->where('share_data_categories.is_active', true)
             ->whereNull('share_grants.revoked_at')
             ->where(fn ($query) => $query->whereNull('share_grants.expires_at')->orWhere('share_grants.expires_at', '>', now()))
-            ->first(['share_grants.id']);
+            ->first(['share_grants.id', 'share_grants.purpose']);
+    }
+
+    private function matchesSharePurpose(object $grant, string $purpose): bool
+    {
+        return $grant->purpose === null || hash_equals((string) $grant->purpose, trim($purpose));
     }
 
     private function recordShareAccess(int $grantId, int $userId, string $purpose): void

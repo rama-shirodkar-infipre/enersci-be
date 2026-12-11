@@ -10,7 +10,9 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class EmergencyController extends Controller
 {
@@ -114,6 +116,79 @@ class EmergencyController extends Controller
         return response()->json(['data' => $this->emergencyData($caseId)], 201);
     }
 
+    /** Allow administrators and clinical coordinators to log a case for a patient. */
+    public function adminStore(Request $request): JsonResponse
+    {
+        $actorId = (int) $request->user()->id;
+        if (! $this->canOperateEmergencies($actorId)) {
+            return response()->json(['message' => 'Emergency operations access is required.'], 403);
+        }
+
+        $validated = $request->validate([
+            'patient_id' => ['required', 'integer', 'exists:patient_profiles,user_id'],
+            'trigger_type_id' => ['required', 'integer', 'exists:emergency_trigger_types,id'],
+            'recording_id' => ['nullable', 'integer', 'exists:ecg_recordings,id'],
+            'dedupe_key' => ['nullable', 'string', 'max:160'],
+            'symptoms' => ['nullable', 'string', 'max:2000'],
+            'onset_at' => ['nullable', 'date', 'before_or_equal:now'],
+            'urgency_id' => ['nullable', 'integer', 'exists:emergency_urgency_levels,id'],
+            'latitude' => ['nullable', 'numeric', 'between:-90,90'],
+            'longitude' => ['nullable', 'numeric', 'between:-180,180'],
+            'location_accuracy_m' => ['nullable', 'numeric', 'min:0', 'max:100000'],
+            'location_recorded_at' => ['nullable', 'date', 'before_or_equal:now'],
+        ]);
+        if (isset($validated['latitude']) !== isset($validated['longitude'])) {
+            return response()->json(['message' => 'Send both latitude and longitude, or leave both empty.'], 422);
+        }
+        if (! DB::table('users')->where('id', $validated['patient_id'])->where('status', 'active')->exists()
+            || ! $this->hasActiveRole((int) $validated['patient_id'], 3)) {
+            return response()->json(['message' => 'Choose an active patient account.'], 422);
+        }
+        if (! DB::table('emergency_trigger_types')->where('id', $validated['trigger_type_id'])->where('is_active', true)->exists()) {
+            return response()->json(['message' => 'Choose an active emergency trigger type.'], 422);
+        }
+        if (isset($validated['urgency_id']) && ! DB::table('emergency_urgency_levels')->where('id', $validated['urgency_id'])->where('is_active', true)->exists()) {
+            return response()->json(['message' => 'Choose an active urgency level.'], 422);
+        }
+        if (isset($validated['recording_id']) && ! DB::table('ecg_recordings')->where('id', $validated['recording_id'])->where('patient_id', $validated['patient_id'])->where('state', 'available')->exists()) {
+            return response()->json(['message' => 'Choose an available ECG recording belonging to this patient.'], 422);
+        }
+
+        $validated['dedupe_key'] = $validated['dedupe_key'] ?? (string) Str::uuid();
+        $existing = DB::table('emergency_cases')->where('dedupe_key', $validated['dedupe_key'])->first();
+        if ($existing) {
+            if ((int) $existing->patient_id !== (int) $validated['patient_id'] || ! $this->requestMatchesExistingCase($existing, $validated)) {
+                return response()->json(['message' => 'This request key was already used for different emergency details.'], 409);
+            }
+
+            return response()->json(['data' => $this->emergencyData((int) $existing->id)]);
+        }
+
+        $caseId = DB::transaction(function () use ($validated, $actorId): int {
+            $now = now();
+            $id = DB::table('emergency_cases')->insertGetId([
+                'patient_id' => $validated['patient_id'], 'trigger_type_id' => $validated['trigger_type_id'],
+                'urgency_id' => $validated['urgency_id'] ?? null, 'recording_id' => $validated['recording_id'] ?? null,
+                'status' => 'open', 'dedupe_key' => $validated['dedupe_key'], 'symptoms' => $validated['symptoms'] ?? null,
+                'onset_at' => $this->databaseDate($validated['onset_at'] ?? null),
+                'latitude' => $validated['latitude'] ?? null, 'longitude' => $validated['longitude'] ?? null,
+                'location_accuracy_m' => $validated['location_accuracy_m'] ?? null,
+                'location_recorded_at' => $this->databaseDate($validated['location_recorded_at'] ?? null),
+                'version' => 1, 'created_at' => $now, 'updated_at' => $now,
+            ]);
+            $this->recordCaseEvent($id, 'opened_by_operations', $actorId, ['patient_id' => (int) $validated['patient_id']]);
+            $this->recordAudit($actorId, 'emergency.opened_by_operations', 'emergency_case', $id);
+
+            return $id;
+        });
+
+        $eventKey = 'emergency:'.$caseId.':opened';
+        app(NotificationService::class)->notifyAdmins('emergency.created', $eventKey, ['emergency_id' => $caseId]);
+        app(NotificationService::class)->notifyVerifiedClinicians('emergency.created', $eventKey, ['emergency_id' => $caseId]);
+
+        return response()->json(['data' => $this->emergencyData($caseId)], 201);
+    }
+
     /** List the signed-in patient's own emergency cases. */
     public function myCases(Request $request): JsonResponse
     {
@@ -141,7 +216,7 @@ class EmergencyController extends Controller
         $userId = (int) $request->user()->id;
         if ((int) $case->patient_id !== $userId
             && (int) $case->acknowledged_by !== $userId
-            && ! $this->hasActiveRole($userId, 2)) {
+            && ! $this->canOperateEmergencies($userId)) {
             return response()->json(['message' => 'Emergency case not found.'], 404);
         }
 
@@ -178,16 +253,175 @@ class EmergencyController extends Controller
     /** Show every case to an admin for monitoring and handover. */
     public function adminIndex(Request $request): JsonResponse
     {
-        if (! $this->hasActiveRole((int) $request->user()->id, 2)) {
-            return response()->json(['message' => 'Admin access is required.'], 403);
+        if (! $this->canOperateEmergencies((int) $request->user()->id)) {
+            return response()->json(['message' => 'Emergency operations access is required.'], 403);
+        }
+        $request->validate([
+            'search' => ['sometimes', 'string', 'max:120'],
+            'status' => ['sometimes', Rule::in(['open', 'acknowledged', 'triaged', 'monitoring', 'referred', 'resolved'])],
+            'urgency' => ['sometimes', 'string', 'max:30'],
+        ]);
+        $cases = $this->adminCasesQuery($request)
+            ->orderByRaw("CASE WHEN emergency_cases.status IN ('open', 'acknowledged', 'referred') THEN 0 ELSE 1 END")
+            ->orderByDesc('emergency_cases.created_at')->paginate(20);
+        $result = $cases->through(fn (object $case): array => $this->adminCaseSummary($case));
+        $payload = $result->toArray();
+        $payload['summary'] = $this->adminEmergencyMetrics();
+
+        return response()->json($payload);
+    }
+
+    /** Rapid assignment may claim open cases and administrators may reassign acknowledged cases. */
+    public function adminAssign(Request $request, int $emergency): JsonResponse
+    {
+        $actorId = (int) $request->user()->id;
+        if (! $this->canOperateEmergencies($actorId)) {
+            return response()->json(['message' => 'Emergency operations access is required.'], 403);
+        }
+        $validated = $request->validate([
+            'clinician_id' => ['required', 'integer', 'exists:users,id'],
+            'reason' => ['nullable', 'string', 'max:500'],
+        ]);
+        $clinicianId = (int) $validated['clinician_id'];
+        if (! $this->isVerifiedClinician($clinicianId)) {
+            return response()->json(['message' => 'Choose an active, verified clinician.'], 422);
         }
 
-        $cases = $this->caseQuery()
-            ->orderByRaw("CASE WHEN emergency_cases.status IN ('open', 'acknowledged', 'referred') THEN 0 ELSE 1 END")
-            ->orderByDesc('emergency_cases.created_at')
-            ->paginate(20);
+        $result = DB::transaction(function () use ($emergency, $actorId, $clinicianId, $validated): JsonResponse|int {
+            $case = DB::table('emergency_cases')->where('id', $emergency)->lockForUpdate()->first();
+            if (! $case) return response()->json(['message' => 'Emergency case not found.'], 404);
+            if ($case->status !== 'open' && ! ($case->status === 'acknowledged' && $this->hasActiveRole($actorId, 2))) {
+                return response()->json(['message' => 'Only open cases can be assigned; administrators may reassign an acknowledged case.'], 409);
+            }
+            $previousClinician = $case->acknowledged_by === null ? null : (int) $case->acknowledged_by;
+            $now = now();
+            DB::table('emergency_cases')->where('id', $emergency)->update([
+                'status' => 'acknowledged', 'acknowledged_by' => $clinicianId,
+                'acknowledged_at' => $case->acknowledged_at ?? $now,
+                'version' => (int) $case->version + 1, 'updated_at' => $now,
+            ]);
+            $this->recordCaseEvent($emergency, 'specialist_assigned', $actorId, [
+                'previous_clinician_id' => $previousClinician, 'clinician_id' => $clinicianId,
+                'reason' => $validated['reason'] ?? null,
+            ]);
+            $this->recordAudit($actorId, 'emergency.specialist_assigned', 'emergency_case', $emergency);
 
-        return response()->json($cases->through(fn (object $case): array => $this->caseSummary($case)));
+            return (int) $case->patient_id;
+        });
+        if ($result instanceof JsonResponse) return $result;
+
+        app(NotificationService::class)->notify('emergency.assigned', array_values(array_unique([$result, $clinicianId])), 'emergency:'.$emergency.':assigned:v'.DB::table('emergency_cases')->where('id', $emergency)->value('version'), ['emergency_id' => $emergency]);
+
+        return response()->json(['data' => $this->emergencyData($emergency)]);
+    }
+
+    /** Issue an expiring, clinician-bound ECG waveform grant during emergency triage. */
+    public function adminShareEcg(Request $request, int $emergency): JsonResponse
+    {
+        $actorId = (int) $request->user()->id;
+        if (! $this->canOperateEmergencies($actorId)) {
+            return response()->json(['message' => 'Emergency operations access is required.'], 403);
+        }
+        $validated = $request->validate([
+            'recording_id' => ['required', 'integer', 'exists:ecg_recordings,id'],
+            'recipient_id' => ['required', 'integer', 'exists:users,id'],
+            'purpose' => ['required', 'string', 'min:8', 'max:255'],
+            'expires_at' => ['required', 'date', 'after:now', 'before:'.now()->addDay()->toIso8601String()],
+        ]);
+        $recipientId = (int) $validated['recipient_id'];
+        if (! $this->isVerifiedClinician($recipientId)) {
+            return response()->json(['message' => 'Choose an active, verified clinician.'], 422);
+        }
+
+        $result = DB::transaction(function () use ($emergency, $actorId, $recipientId, $validated): array|JsonResponse {
+            $case = DB::table('emergency_cases')->where('id', $emergency)->lockForUpdate()->first();
+            $record = DB::table('ecg_recordings')->where('id', $validated['recording_id'])->lockForUpdate()->first();
+            if (! $case || ! $record || (int) $record->patient_id !== (int) $case->patient_id || $record->state !== 'available') {
+                return response()->json(['message' => 'Choose an available ECG recording belonging to this emergency patient.'], 422);
+            }
+            if (! in_array($case->status, ['open', 'acknowledged', 'triaged', 'monitoring', 'referred'], true)) {
+                return response()->json(['message' => 'ECG sharing is not available for a closed case.'], 409);
+            }
+            $category = DB::table('share_data_categories')->where('code', 'ecg_waveform')->where('is_active', true)->first();
+            if (! $category) return response()->json(['message' => 'ECG waveform sharing is not configured.'], 409);
+            $active = DB::table('share_grants')->where('owner_id', $case->patient_id)->where('recipient_id', $recipientId)
+                ->where('category_id', $category->id)->where('resource_type', 'ecg_recording')->where('resource_id', $record->id)
+                ->whereNull('revoked_at')->where(fn ($q) => $q->whereNull('expires_at')->orWhere('expires_at', '>', now()))->exists();
+            if ($active) return response()->json(['message' => 'This clinician already has active access to the ECG recording.'], 409);
+
+            $grantId = DB::table('share_grants')->insertGetId([
+                'owner_id' => $case->patient_id, 'recipient_id' => $recipientId, 'category_id' => $category->id,
+                'resource_type' => 'ecg_recording', 'resource_id' => $record->id,
+                'emergency_case_id' => $emergency, 'purpose' => trim($validated['purpose']),
+                'expires_at' => Carbon::parse($validated['expires_at'])->utc()->toDateTimeString(),
+                'revoked_at' => null, 'created_at' => now(),
+            ]);
+            $this->recordCaseEvent($emergency, 'ecg_shared', $actorId, [
+                'grant_id' => $grantId, 'recording_id' => (int) $record->id, 'recipient_id' => $recipientId,
+                'purpose' => trim($validated['purpose']), 'expires_at' => Carbon::parse($validated['expires_at'])->utc()->toDateTimeString(),
+            ]);
+            $this->recordAudit($actorId, 'emergency.ecg_shared', 'emergency_case', $emergency);
+            DB::table('audit_events')->insert(['actor_id' => $actorId, 'action' => 'ecg.share.created_for_emergency', 'resource_type' => 'ecg_recording', 'resource_id' => (string) $record->id, 'created_at' => now()]);
+
+            return ['grant_id' => $grantId, 'patient_id' => (int) $case->patient_id, 'recording_id' => (int) $record->id];
+        });
+        if ($result instanceof JsonResponse) return $result;
+        app(NotificationService::class)->notify('emergency.ecg_shared', [$recipientId], 'emergency:'.$emergency.':ecg-share:'.$result['grant_id'], ['emergency_id' => $emergency, 'recording_id' => $result['recording_id']]);
+
+        return response()->json(['data' => [
+            'grant_id' => $result['grant_id'], 'emergency_id' => $emergency, 'recording_id' => $result['recording_id'],
+            'recipient_id' => $recipientId, 'purpose' => trim($validated['purpose']),
+            'expires_at' => Carbon::parse($validated['expires_at'])->utc()->toIso8601String(),
+            'access_endpoint' => '/api/v1/me/shared-ecg-recordings',
+        ]], 201);
+    }
+
+    /** Global emergency SLA and secure-share timing metrics for the operations dashboard. */
+    public function adminSummary(Request $request): JsonResponse
+    {
+        if (! $this->canOperateEmergencies((int) $request->user()->id)) return response()->json(['message' => 'Emergency operations access is required.'], 403);
+
+        return response()->json(['data' => $this->adminEmergencyMetrics()]);
+    }
+
+    /** Clinician choices for emergency operations users, independent of clinician-admin permissions. */
+    public function adminAvailableClinicians(Request $request): JsonResponse
+    {
+        if (! $this->canOperateEmergencies((int) $request->user()->id)) {
+            return response()->json(['message' => 'Emergency operations access is required.'], 403);
+        }
+        $clinicians = DB::table('clinician_profiles')->join('users', 'users.id', '=', 'clinician_profiles.user_id')
+            ->where('users.status', 'active')->where('clinician_profiles.verification_status', 'verified')
+            ->whereExists(fn (Builder $q) => $q->selectRaw('1')->from('role_assignments')
+                ->whereColumn('role_assignments.user_id', 'users.id')->where('role_assignments.role_id', 4)
+                ->where(fn (Builder $r) => $r->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now()))
+                ->where(fn (Builder $r) => $r->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now())))
+            ->orderBy('users.name')->limit(100)
+            ->get(['users.id', 'users.name', 'clinician_profiles.public_name', 'clinician_profiles.professional_title']);
+
+        return response()->json(['data' => $clinicians]);
+    }
+
+    /** Stream all matching emergency cases as a CSV register. */
+    public function adminExport(Request $request): StreamedResponse|JsonResponse
+    {
+        if (! $this->canOperateEmergencies((int) $request->user()->id)) return response()->json(['message' => 'Emergency operations access is required.'], 403);
+        $request->validate([
+            'search' => ['sometimes', 'string', 'max:120'],
+            'status' => ['sometimes', Rule::in(['open', 'acknowledged', 'triaged', 'monitoring', 'referred', 'resolved'])],
+            'urgency' => ['sometimes', 'string', 'max:30'],
+        ]);
+        $query = $this->adminCasesQuery($request)->orderByDesc('emergency_cases.created_at');
+
+        return response()->streamDownload(function () use ($query): void {
+            $out = fopen('php://output', 'w');
+            fputcsv($out, ['Emergency ID', 'Patient ID', 'Patient name', 'Phone', 'Region', 'Trigger', 'Urgency', 'Status', 'Clinician', 'Referral facility', 'Referral status', 'Created at', 'Acknowledged at']);
+            foreach ($query->cursor() as $case) {
+                $row = [$case->id, $case->patient_id, $case->patient_name, $case->patient_phone, $case->region_name, $case->trigger_name, $case->urgency_name, $case->status, $case->clinician_name, $case->facility_name, $case->referral_status, $case->created_at, $case->acknowledged_at];
+                fputcsv($out, array_map(fn ($value): mixed => is_string($value) && preg_match('/^[=+\-@\t\r]/', $value) ? "'".$value : $value, $row));
+            }
+            fclose($out);
+        }, 'emergency-register.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
     }
 
     /** A verified clinician claims an open case for review. */
@@ -657,13 +891,95 @@ class EmergencyController extends Controller
         return DB::table('emergency_cases')
             ->join('emergency_trigger_types', 'emergency_trigger_types.id', '=', 'emergency_cases.trigger_type_id')
             ->leftJoin('emergency_urgency_levels', 'emergency_urgency_levels.id', '=', 'emergency_cases.urgency_id')
+            ->leftJoin('users as acknowledging_clinician', 'acknowledging_clinician.id', '=', 'emergency_cases.acknowledged_by')
             ->select(
                 'emergency_cases.*',
                 'emergency_trigger_types.code as trigger_code',
                 'emergency_trigger_types.name as trigger_name',
                 'emergency_urgency_levels.code as urgency_code',
                 'emergency_urgency_levels.name as urgency_name',
+                'acknowledging_clinician.name as acknowledged_by_name',
             );
+    }
+
+    private function adminCasesQuery(Request $request): Builder
+    {
+        return $this->caseQuery()
+            ->leftJoin('users as emergency_patients', 'emergency_patients.id', '=', 'emergency_cases.patient_id')
+            ->leftJoin('patient_profiles as emergency_patient_profiles', 'emergency_patient_profiles.user_id', '=', 'emergency_cases.patient_id')
+            ->leftJoin('regions as emergency_regions', 'emergency_regions.id', '=', 'emergency_patient_profiles.region_id')
+            ->leftJoin('referrals as emergency_latest_referrals', function ($join): void {
+                $join->on('emergency_latest_referrals.emergency_case_id', '=', 'emergency_cases.id')
+                    ->whereRaw('emergency_latest_referrals.id = (SELECT MAX(r2.id) FROM referrals r2 WHERE r2.emergency_case_id = emergency_cases.id)');
+            })
+            ->leftJoin('facilities as emergency_referral_facilities', 'emergency_referral_facilities.id', '=', 'emergency_latest_referrals.destination_facility_id')
+            ->when($request->filled('status'), fn (Builder $q) => $q->where('emergency_cases.status', $request->input('status')))
+            ->when($request->filled('urgency'), fn (Builder $q) => $q->where('emergency_urgency_levels.code', strtolower($request->input('urgency'))))
+            ->when($request->filled('search'), function (Builder $q) use ($request): void {
+                $term = '%'.$request->input('search').'%';
+                $q->where(function (Builder $s) use ($term): void {
+                    $s->where('emergency_patients.name', 'like', $term)
+                        ->orWhere('emergency_patients.phone', 'like', $term)
+                        ->orWhere('acknowledging_clinician.name', 'like', $term)
+                        ->orWhere('emergency_regions.name', 'like', $term)
+                        ->orWhere('emergency_trigger_types.name', 'like', $term)
+                        ->orWhere('emergency_latest_referrals.status', 'like', $term)
+                        ->orWhere('emergency_referral_facilities.name', 'like', $term)
+                        ->orWhere('emergency_cases.symptoms', 'like', $term)
+                        ->orWhere('emergency_cases.status', 'like', $term)
+                        ->orWhereRaw('CAST(emergency_cases.id AS CHAR) LIKE ?', [$term]);
+                });
+            })
+            ->addSelect([
+                'emergency_patients.name as patient_name', 'emergency_patients.phone as patient_phone',
+                'emergency_regions.name as region_name', 'emergency_latest_referrals.id as referral_id',
+                'emergency_latest_referrals.status as referral_status', 'emergency_referral_facilities.name as facility_name',
+            ]);
+    }
+
+    private function adminCaseSummary(object $case): array
+    {
+        $data = $this->caseSummary($case);
+        $data['patient_name'] = $case->patient_name;
+        $data['patient_phone'] = $case->patient_phone;
+        $data['region_name'] = $case->region_name;
+        $data['clinician_name'] = $case->acknowledged_by_name;
+        $data['referral'] = $case->referral_id === null ? null : [
+            'id' => (int) $case->referral_id, 'facility_name' => $case->facility_name, 'status' => $case->referral_status,
+        ];
+
+        return $data;
+    }
+
+    private function adminEmergencyMetrics(): array
+    {
+        $activeCount = DB::table('emergency_cases')->whereIn('status', ['open', 'acknowledged', 'triaged', 'monitoring', 'referred'])->count();
+        $ackTimes = DB::table('emergency_cases')->whereNotNull('acknowledged_at')->get(['created_at', 'acknowledged_at'])
+            ->map(fn (object $row): int => max(0, Carbon::parse($row->created_at)->diffInSeconds(Carbon::parse($row->acknowledged_at), false)))->all();
+        $shareTimes = DB::table('share_grants')->join('emergency_cases', 'emergency_cases.id', '=', 'share_grants.emergency_case_id')
+            ->whereNotNull('share_grants.emergency_case_id')->get([
+                'emergency_cases.created_at as case_created_at', 'share_grants.created_at as shared_at',
+            ])->map(fn (object $row): int => max(0, Carbon::parse($row->case_created_at)->diffInSeconds(Carbon::parse($row->shared_at), false)))->all();
+
+        return [
+            'active_count' => (int) $activeCount,
+            'median_ack_seconds' => $this->median($ackTimes),
+            'median_secure_share_seconds' => $this->median($shareTimes),
+        ];
+    }
+
+    private function median(array $values): ?int
+    {
+        if ($values === []) return null;
+        sort($values, SORT_NUMERIC);
+        $middle = intdiv(count($values), 2);
+
+        return count($values) % 2 ? (int) $values[$middle] : (int) round(($values[$middle - 1] + $values[$middle]) / 2);
+    }
+
+    private function canOperateEmergencies(int $userId): bool
+    {
+        return $this->hasActiveRole($userId, 2) || $this->hasActiveRole($userId, 7);
     }
 
     private function caseSummary(object $case): array
@@ -681,6 +997,7 @@ class EmergencyController extends Controller
             'symptoms' => $case->symptoms,
             'status' => $case->status,
             'acknowledged_by' => $case->acknowledged_by === null ? null : (int) $case->acknowledged_by,
+            'acknowledged_by_name' => $case->acknowledged_by_name ?? null,
             'acknowledged_at' => $case->acknowledged_at,
             'resolved_at' => $case->resolved_at,
             'version' => (int) $case->version,
@@ -692,7 +1009,12 @@ class EmergencyController extends Controller
     {
         $case = $this->caseQuery()->where('emergency_cases.id', $caseId)->first();
         $data = $this->caseSummary($case);
-        $data['patient'] = DB::table('users')->where('id', $case->patient_id)->first(['id', 'name']);
+        $data['patient'] = DB::table('users')->where('id', $case->patient_id)->first(['id', 'name', 'phone']);
+        $data['region_name'] = DB::table('patient_profiles')->leftJoin('regions', 'regions.id', '=', 'patient_profiles.region_id')
+            ->where('patient_profiles.user_id', $case->patient_id)->value('regions.name');
+        $data['emergency_contacts'] = DB::table('emergency_contacts')->where('patient_id', $case->patient_id)
+            ->whereNotNull('authorized_at')->orderBy('id')
+            ->get(['id', 'name', 'relationship', 'phone', 'authorized_at']);
         $data['patient_report'] = [
             'symptoms' => $case->symptoms,
             'onset_at' => $case->onset_at,
@@ -718,22 +1040,26 @@ class EmergencyController extends Controller
                 'emergency_triages.reviewed_at',
             ]);
         $data['referrals'] = DB::table('referrals')
+            ->leftJoin('facilities', 'facilities.id', '=', 'referrals.destination_facility_id')
             ->where('emergency_case_id', $caseId)
             ->orderByDesc('id')
-            ->get(['id', 'destination_facility_id', 'status', 'created_at'])
+            ->get(['referrals.id', 'referrals.destination_facility_id', 'facilities.name as facility_name', 'referrals.status', 'referrals.created_at'])
             ->map(fn (object $item): array => [
                 'id' => (int) $item->id,
                 'facility_id' => (int) $item->destination_facility_id,
+                'facility_name' => $item->facility_name,
                 'status' => $item->status,
                 'created_at' => $item->created_at,
             ])->all();
         $data['events'] = DB::table('emergency_case_events')
+            ->leftJoin('users as event_actors', 'event_actors.id', '=', 'emergency_case_events.actor_id')
             ->where('emergency_case_id', $caseId)
             ->orderBy('id')
-            ->get(['event_type', 'actor_id', 'details', 'created_at'])
+            ->get(['event_type', 'actor_id', 'event_actors.name as actor_name', 'details', 'emergency_case_events.created_at'])
             ->map(fn (object $event): array => [
                 'type' => $event->event_type,
                 'actor_id' => $event->actor_id === null ? null : (int) $event->actor_id,
+                'actor_name' => $event->actor_name,
                 'details' => $event->details ? json_decode($event->details, true) : null,
                 'created_at' => $event->created_at,
             ])->all();
