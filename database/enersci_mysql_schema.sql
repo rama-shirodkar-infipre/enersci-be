@@ -35,6 +35,18 @@ CREATE TABLE decline_reason_codes (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY
 CREATE TABLE payment_providers (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, code VARCHAR(50) NOT NULL UNIQUE, name VARCHAR(100) NOT NULL, environment VARCHAR(20) NOT NULL DEFAULT 'sandbox', is_active BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL) ENGINE=InnoDB;
 CREATE TABLE payment_methods (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, code VARCHAR(50) NOT NULL UNIQUE, name VARCHAR(100) NOT NULL, provider_id BIGINT UNSIGNED NULL, is_active BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL, FOREIGN KEY(provider_id) REFERENCES payment_providers(id)) ENGINE=InnoDB;
 CREATE TABLE field_document_types (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, application_type VARCHAR(30) NOT NULL, code VARCHAR(50) NOT NULL, name VARCHAR(120) NOT NULL, required BOOLEAN NOT NULL DEFAULT TRUE, is_active BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL, UNIQUE(application_type,code)) ENGINE=InnoDB;
+INSERT INTO field_document_types (application_type,code,name,required,is_active) VALUES
+ ('driver','national_id','National ID',TRUE,TRUE),
+ ('driver','driving_licence','Driving licence',TRUE,TRUE),
+ ('driver','profile_photo','Profile photograph',TRUE,TRUE),
+ ('driver','address_proof','Address proof',TRUE,TRUE),
+ ('driver','vehicle_association','Vehicle / association letter',TRUE,TRUE),
+ ('driver','police_clearance','Police clearance',TRUE,TRUE),
+ ('agent','national_id','National ID',TRUE,TRUE),
+ ('agent','profile_photo','Profile photograph',TRUE,TRUE),
+ ('agent','address_proof','Address proof',TRUE,TRUE),
+ ('agent','business_appointment_letter','Business / appointment letter',TRUE,TRUE),
+ ('agent','tax_payment_details','Tax / payment details',TRUE,TRUE);
 CREATE TABLE application_decision_reasons (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, code VARCHAR(50) NOT NULL UNIQUE, name VARCHAR(120) NOT NULL, is_active BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL) ENGINE=InnoDB;
 CREATE TABLE policy_types (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, code VARCHAR(50) NOT NULL UNIQUE, name VARCHAR(120) NOT NULL, requires_acceptance BOOLEAN NOT NULL DEFAULT TRUE, is_active BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL) ENGINE=InnoDB;
 CREATE TABLE data_rights_request_types (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, code VARCHAR(40) NOT NULL UNIQUE, name VARCHAR(100) NOT NULL, is_active BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL) ENGINE=InnoDB;
@@ -59,7 +71,8 @@ INSERT INTO roles (id,code,name,description) VALUES
  (9,'device_admin','Device Admin','Device fleet management'),
  (10,'facility_admin','Facility Admin','Facility records and inventory'),
  (11,'audit_read_only','Audit Read-Only','Read-only authorized audit access'),
- (12,'sponsoring_agent','Sponsoring Agent','Assigned driver application sponsor review');
+ (12,'sponsoring_agent','Sponsoring Agent','Assigned driver application sponsor review'),
+ (13,'driver','Driver','Approved patient-transport driver');
 CREATE TABLE permissions (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, code VARCHAR(100) NOT NULL UNIQUE, name VARCHAR(120) NOT NULL, description VARCHAR(255) NULL, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL) ENGINE=InnoDB;
 CREATE TABLE role_permissions (role_id INT UNSIGNED NOT NULL, permission_id BIGINT UNSIGNED NOT NULL, created_at TIMESTAMP NULL, PRIMARY KEY(role_id,permission_id), FOREIGN KEY(role_id) REFERENCES roles(id), FOREIGN KEY(permission_id) REFERENCES permissions(id)) ENGINE=InnoDB;
 CREATE TABLE role_assignments (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, user_id BIGINT UNSIGNED NOT NULL, role_id INT UNSIGNED NOT NULL, scope_type VARCHAR(40) NULL, scope_id BIGINT UNSIGNED NULL, assigned_by BIGINT UNSIGNED NULL, starts_at DATETIME NULL, ends_at DATETIME NULL, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL, INDEX(user_id,role_id), INDEX(scope_type,scope_id), FOREIGN KEY(user_id) REFERENCES users(id), FOREIGN KEY(role_id) REFERENCES roles(id), FOREIGN KEY(assigned_by) REFERENCES users(id)) ENGINE=InnoDB;
@@ -143,7 +156,7 @@ CREATE TABLE subscription_events (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
 -- Agent/driver applications; each review decision is retained.
 CREATE TABLE agent_profiles (user_id BIGINT UNSIGNED PRIMARY KEY, sponsor_code VARCHAR(80) NULL UNIQUE, status VARCHAR(30) NOT NULL DEFAULT 'pending', created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL, FOREIGN KEY(user_id) REFERENCES users(id)) ENGINE=InnoDB;
 CREATE TABLE driver_profiles (user_id BIGINT UNSIGNED PRIMARY KEY, sponsor_agent_id BIGINT UNSIGNED NOT NULL, status VARCHAR(30) NOT NULL DEFAULT 'pending', created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL, FOREIGN KEY(user_id) REFERENCES users(id), FOREIGN KEY(sponsor_agent_id) REFERENCES agent_profiles(user_id)) ENGINE=InnoDB;
-CREATE TABLE field_applications (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, user_id BIGINT UNSIGNED NOT NULL, application_type VARCHAR(30) NOT NULL, sponsor_agent_id BIGINT UNSIGNED NULL, state VARCHAR(40) NOT NULL DEFAULT 'draft', submitted_at DATETIME NULL, final_decided_at DATETIME NULL, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL, INDEX(user_id,state), FOREIGN KEY(user_id) REFERENCES users(id), FOREIGN KEY(sponsor_agent_id) REFERENCES agent_profiles(user_id)) ENGINE=InnoDB;
+CREATE TABLE field_applications (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, user_id BIGINT UNSIGNED NOT NULL, application_type VARCHAR(30) NOT NULL, sponsor_agent_id BIGINT UNSIGNED NULL, region_id BIGINT UNSIGNED NULL, operating_area VARCHAR(180) NULL, address TEXT NULL, declaration_accepted_at TIMESTAMP NULL, state VARCHAR(40) NOT NULL DEFAULT 'draft', submitted_at DATETIME NULL, final_decided_at DATETIME NULL, created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL, INDEX(user_id,state), FOREIGN KEY(user_id) REFERENCES users(id), FOREIGN KEY(sponsor_agent_id) REFERENCES agent_profiles(user_id), FOREIGN KEY(region_id) REFERENCES regions(id)) ENGINE=InnoDB;
 CREATE TABLE field_application_documents (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, application_id BIGINT UNSIGNED NOT NULL, document_type_id BIGINT UNSIGNED NOT NULL, upload_id BIGINT UNSIGNED NOT NULL, revision INT UNSIGNED NOT NULL DEFAULT 1, state VARCHAR(30) NOT NULL DEFAULT 'submitted', created_at TIMESTAMP NULL, FOREIGN KEY(application_id) REFERENCES field_applications(id), FOREIGN KEY(document_type_id) REFERENCES field_document_types(id), FOREIGN KEY(upload_id) REFERENCES uploads(id)) ENGINE=InnoDB;
 CREATE TABLE field_application_decisions (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, application_id BIGINT UNSIGNED NOT NULL, stage VARCHAR(30) NOT NULL, decision VARCHAR(30) NOT NULL, reason_id BIGINT UNSIGNED NULL, note VARCHAR(2000) NULL, reviewer_id BIGINT UNSIGNED NOT NULL, decided_at DATETIME NOT NULL, created_at TIMESTAMP NULL, FOREIGN KEY(application_id) REFERENCES field_applications(id), FOREIGN KEY(reason_id) REFERENCES application_decision_reasons(id), FOREIGN KEY(reviewer_id) REFERENCES users(id)) ENGINE=InnoDB;
 
