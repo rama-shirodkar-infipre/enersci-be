@@ -495,13 +495,35 @@ class EcgRecordingController extends Controller
             $this->recordShareAccess((int) $shareGrant->id, $userId, 'download CSV: '.$validated['purpose']);
         }
 
+        $storage = Storage::disk($record->disk);
+        if ($record->file_format === 'csv') {
+            if (! $storage->exists($record->path)) {
+                return response()->json(['message' => 'ECG waveform file is missing.'], 404);
+            }
+
+            $stream = $storage->readStream($record->path);
+            if (! is_resource($stream)) {
+                return response()->json(['message' => 'ECG waveform file could not be opened.'], 404);
+            }
+
+            $this->recordAudit($userId, 'ecg.waveform.csv_downloaded', 'ecg_recording', $recording);
+
+            return new StreamedResponse(function () use ($stream): void {
+                fpassthru($stream);
+                fclose($stream);
+            }, 200, [
+                'Content-Type' => 'text/csv; charset=UTF-8',
+                'Content-Disposition' => 'attachment; filename="ecg-recording-'.$recording.'.csv"',
+                'X-Content-Type-Options' => 'nosniff',
+            ]);
+        }
+
         if ($record->file_format !== 'dat') {
-            return response()->json(['message' => 'CSV viewing is currently available for WFDB format 212 .dat files only.'], 422);
+            return response()->json(['message' => 'CSV viewing is currently available for WFDB format 212 .dat and .csv files only.'], 422);
         }
 
         // Format 212 stores two 12-bit lead values in every group of three bytes.
         $expectedFileSize = (int) $record->sample_count * 3;
-        $storage = Storage::disk($record->disk);
         if (! $storage->exists($record->path) || $storage->size($record->path) !== $expectedFileSize) {
             return response()->json(['message' => 'This file size does not match the WFDB format 212 recording details.'], 422);
         }
