@@ -48,6 +48,7 @@ Route::prefix('v1')->group(function (): void {
     Route::post('/reset-password', [PasswordRecoveryController::class, 'resetPassword'])->middleware('throttle:5,1');
 
     Route::get('/faqs', [FaqController::class, 'index']);
+    Route::get('/locales', [AdminTranslationController::class, 'locales']);
     Route::get('/translations', [AdminTranslationController::class, 'catalogue']);
     Route::get('/translations/{locale}', [AdminTranslationController::class, 'catalogue']);
 

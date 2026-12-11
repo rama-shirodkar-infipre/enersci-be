@@ -12,6 +12,20 @@ use Illuminate\Validation\Rule;
 
 class AdminTranslationController extends Controller
 {
+    /** List active UI locales and the configured default for the header selector. */
+    public function locales(PlatformConfigurationService $configuration): JsonResponse
+    {
+        $locales = DB::table('locales')
+            ->where('is_active', true)
+            ->orderBy('name')
+            ->get(['id', 'code', 'name', 'fallback_code']);
+
+        return response()->json([
+            'data' => $locales,
+            'default_locale_code' => $configuration->current()['data']['default_locale_code'] ?? null,
+        ])->header('Cache-Control', 'public, max-age=60');
+    }
+
     /** List catalogue versions for the administration translation workspace. */
     public function index(Request $request): JsonResponse
     {
@@ -257,18 +271,23 @@ class AdminTranslationController extends Controller
             return response()->json(['message' => 'Active locale not found.'], 404);
         }
 
-        $translations = $this->publishedCatalogue((int) $localeRecord->id);
+        $catalogue = $this->publishedCatalogue((int) $localeRecord->id);
         if ($localeRecord->fallback_code) {
             $fallback = DB::table('locales')->where('code', $localeRecord->fallback_code)->where('is_active', true)->first(['id']);
             if ($fallback) {
-                $translations = array_replace_recursive($this->publishedCatalogue((int) $fallback->id), $translations);
+                $fallbackCatalogue = $this->publishedCatalogue((int) $fallback->id);
+                $catalogue = [
+                    'translations' => array_replace_recursive($fallbackCatalogue['translations'], $catalogue['translations']),
+                    'strings' => array_replace($fallbackCatalogue['strings'], $catalogue['strings']),
+                ];
             }
         }
 
         return response()->json([
             'data' => [
                 'locale' => $localeRecord,
-                'translations' => $translations,
+                'translations' => $catalogue['translations'],
+                'strings' => $catalogue['strings'],
             ],
         ])->header('Cache-Control', 'public, max-age=60');
     }
@@ -282,11 +301,15 @@ class AdminTranslationController extends Controller
             ->orderBy('translation_key')
             ->get(['namespace', 'translation_key', 'source_value', 'value']);
         $translations = [];
+        $strings = [];
         foreach ($entries as $entry) {
             $translations[$entry->namespace][$entry->translation_key] = $entry->value;
+            if ($entry->source_value !== null && $entry->source_value !== '') {
+                $strings[$entry->source_value] = $entry->value;
+            }
         }
 
-        return $translations;
+        return ['translations' => $translations, 'strings' => $strings];
     }
 
     private function entryData(int $entryId): array
