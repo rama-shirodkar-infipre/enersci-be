@@ -142,7 +142,7 @@ class NotificationController extends Controller
         return response()->json(['data' => $page]);
     }
 
-    /** Create the next draft version of an email or push template. */
+    /** Create the next draft version for one or more delivery channels. */
     public function storeTemplate(Request $request): JsonResponse
     {
         if (! $this->isAdmin((int) $request->user()->id)) {
@@ -152,33 +152,65 @@ class NotificationController extends Controller
         $validated = $request->validate([
             'code' => ['required', 'string', 'max:80', 'regex:/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/'],
             'locale_id' => ['required', 'integer', 'exists:locales,id'],
-            'channel' => ['required', Rule::in(['email', 'push', 'sms', 'whatsapp'])],
-            'subject' => ['required_if:channel,email', 'nullable', 'string', 'max:255'],
+            'channel' => ['sometimes', 'required_without:channels', Rule::in(['email', 'push', 'sms', 'whatsapp'])],
+            'channels' => ['sometimes', 'required_without:channel', 'array', 'min:1', 'max:4'],
+            'channels.*' => ['required', 'distinct', Rule::in(['email', 'push', 'sms', 'whatsapp'])],
+            'subject' => ['nullable', 'string', 'max:255'],
             'body' => ['required', 'string', 'max:10000'],
         ]);
+
+        if (array_key_exists('channel', $validated) && array_key_exists('channels', $validated)) {
+            return response()->json(['message' => 'Send either channel or channels, not both.'], 422);
+        }
+
+        $channels = $validated['channels'] ?? [$validated['channel']];
+        if (in_array('email', $channels, true) && trim((string) ($validated['subject'] ?? '')) === '') {
+            return response()->json([
+                'message' => 'An email subject is required when email is one of the selected channels.',
+                'errors' => ['subject' => ['The subject field is required for email templates.']],
+            ], 422);
+        }
 
         if (! DB::table('locales')->where('id', $validated['locale_id'])->where('is_active', true)->exists()) {
             return response()->json(['message' => 'Choose an active locale.'], 422);
         }
 
-        $version = (int) DB::table('notification_templates')
-            ->where('code', $validated['code'])->where('locale_id', $validated['locale_id'])
-            ->where('channel', $validated['channel'])->max('version') + 1;
+        $templates = DB::transaction(function () use ($channels, $validated, $request): array {
+            $created = [];
+            foreach ($channels as $channel) {
+                $version = (int) DB::table('notification_templates')
+                    ->where('code', $validated['code'])->where('locale_id', $validated['locale_id'])
+                    ->where('channel', $channel)->max('version') + 1;
 
-        $templateId = DB::table('notification_templates')->insertGetId([
+                $templateId = DB::table('notification_templates')->insertGetId([
+                    'code' => $validated['code'],
+                    'locale_id' => $validated['locale_id'],
+                    'channel' => $channel,
+                    'version' => $version,
+                    'subject' => $channel === 'email' ? ($validated['subject'] ?? null) : null,
+                    'body' => $validated['body'],
+                    'state' => 'draft',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                $this->recordCommunicationAudit((int) $request->user()->id, 'notification.template.created', $templateId, $request);
+                $created[] = DB::table('notification_templates')->where('id', $templateId)->first();
+            }
+
+            return $created;
+        });
+
+        // Keep the original single-channel response shape for existing clients.
+        if (count($templates) === 1) {
+            return response()->json(['data' => $templates[0]], 201);
+        }
+
+        return response()->json(['data' => [
             'code' => $validated['code'],
-            'locale_id' => $validated['locale_id'],
-            'channel' => $validated['channel'],
-            'version' => $version,
-            'subject' => $validated['subject'] ?? null,
-            'body' => $validated['body'],
+            'locale_id' => (int) $validated['locale_id'],
             'state' => 'draft',
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-        $this->recordCommunicationAudit((int) $request->user()->id, 'notification.template.created', $templateId, $request);
-
-        return response()->json(['data' => DB::table('notification_templates')->where('id', $templateId)->first()], 201);
+            'channels' => $templates,
+        ]], 201);
     }
 
     /** Update the text of a draft template. */
