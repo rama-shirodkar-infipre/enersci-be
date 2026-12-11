@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\PlatformConfigurationService;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -100,7 +101,7 @@ class EcgRecordingController extends Controller
     }
 
     /** Create a recording manifest and an upload attempt before sending waveform bytes. */
-    public function store(Request $request): JsonResponse
+    public function store(Request $request, PlatformConfigurationService $configuration): JsonResponse
     {
         $patientId = (int) $request->user()->id;
         if (! $this->isPatient($patientId)) {
@@ -108,6 +109,12 @@ class EcgRecordingController extends Controller
         }
         if (! DB::table('patient_profiles')->where('user_id', $patientId)->exists()) {
             return response()->json(['message' => 'Complete your patient profile before uploading an ECG.'], 409);
+        }
+        if ($configuration->privacyEnabled('require_consent_before_ecg', true) && ! $configuration->hasCurrentEcgConsent($patientId)) {
+            return response()->json([
+                'message' => 'Accept the current ECG data processing policy before uploading an ECG.',
+                'required_policy_type' => 'ecg_data_processing',
+            ], 409);
         }
 
         $validated = $request->validate([

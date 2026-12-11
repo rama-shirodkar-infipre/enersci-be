@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\V1\AdminAccountController;
 use App\Http\Controllers\Api\V1\AdminDashboardController;
 use App\Http\Controllers\Api\V1\AdminExportController;
 use App\Http\Controllers\Api\V1\AdminOperationsController;
+use App\Http\Controllers\Api\V1\AdminTranslationController;
 use App\Http\Controllers\Api\V1\AgentApplicationController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\ClinicalReportController;
@@ -28,9 +29,11 @@ use App\Http\Controllers\Api\V1\PasswordRecoveryController;
 use App\Http\Controllers\Api\V1\PatientAdministrationController;
 use App\Http\Controllers\Api\V1\PatientProfileController;
 use App\Http\Controllers\Api\V1\PolicyController;
+use App\Http\Controllers\Api\V1\PlatformConfigurationController;
 use App\Http\Controllers\Api\V1\PrivacyDataRightsController;
 use App\Http\Controllers\Api\V1\SubscriptionController;
 use App\Http\Controllers\Api\V1\SupportTicketController;
+use App\Services\EnforcePlatformSessionTimeout;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function (): void {
@@ -45,8 +48,10 @@ Route::prefix('v1')->group(function (): void {
     Route::post('/reset-password', [PasswordRecoveryController::class, 'resetPassword'])->middleware('throttle:5,1');
 
     Route::get('/faqs', [FaqController::class, 'index']);
+    Route::get('/translations', [AdminTranslationController::class, 'catalogue']);
+    Route::get('/translations/{locale}', [AdminTranslationController::class, 'catalogue']);
 
-    Route::middleware('auth:sanctum')->group(function (): void {
+    Route::middleware([EnforcePlatformSessionTimeout::class, 'auth:sanctum'])->group(function (): void {
         Route::post('/me/onboarding/mfa', [AuthController::class, 'completeOnboardingMfa'])->middleware('ability:onboarding');
 
         Route::middleware('ability:platform')->group(function (): void {
@@ -94,6 +99,13 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/admin/audit-events', [AdminOperationsController::class, 'auditEvents']);
             Route::get('/admin/settings', [AdminOperationsController::class, 'settings']);
             Route::post('/admin/settings', [AdminOperationsController::class, 'saveSetting']);
+            Route::get('/admin/platform-configuration', [PlatformConfigurationController::class, 'show']);
+            Route::put('/admin/platform-configuration', [PlatformConfigurationController::class, 'update']);
+            Route::get('/admin/translations/coverage', [AdminTranslationController::class, 'coverage']);
+            Route::get('/admin/translations', [AdminTranslationController::class, 'index']);
+            Route::post('/admin/translations', [AdminTranslationController::class, 'store']);
+            Route::patch('/admin/translations/{entry}', [AdminTranslationController::class, 'updateDraft']);
+            Route::post('/admin/translations/{entry}/publish', [AdminTranslationController::class, 'publish']);
             Route::get('/admin/integrations', [AdminOperationsController::class, 'integrations']);
             Route::post('/admin/integrations', [AdminOperationsController::class, 'saveIntegration']);
             Route::patch('/admin/integrations/{integration}', [AdminOperationsController::class, 'saveIntegration']);
