@@ -118,6 +118,7 @@ class EcgRecordingController extends Controller
             'device_offset_minutes' => ['nullable', 'integer', 'between:-840,840'],
             'lead_configuration' => ['required', 'string', 'max:80'],
             'sampling_rate' => ['required', 'integer', 'min:1', 'max:10000'],
+            'speed_mm_s' => ['nullable', 'integer', Rule::in([25, 50])],
             'sample_count' => ['required', 'integer', 'min:1', 'max:100000000'],
             'duration_ms' => ['required', 'integer', 'min:1', 'max:86400000'],
             'units' => ['required', 'string', 'max:40'],
@@ -170,6 +171,7 @@ class EcgRecordingController extends Controller
                 'device_offset_minutes' => $validated['device_offset_minutes'] ?? null,
                 'lead_configuration' => $validated['lead_configuration'],
                 'sampling_rate' => $validated['sampling_rate'],
+                'speed_mm_s' => $validated['speed_mm_s'] ?? null,
                 'sample_count' => $validated['sample_count'],
                 'duration_ms' => $validated['duration_ms'],
                 'units' => $validated['units'],
@@ -729,6 +731,7 @@ class EcgRecordingController extends Controller
                 === (isset($manifest['device_offset_minutes']) ? (int) $manifest['device_offset_minutes'] : null)
             && $record->lead_configuration === $manifest['lead_configuration']
             && (int) $record->sampling_rate === (int) $manifest['sampling_rate']
+            && ($record->speed_mm_s === null ? null : (int) $record->speed_mm_s) === (isset($manifest['speed_mm_s']) ? (int) $manifest['speed_mm_s'] : null)
             && (int) $record->sample_count === (int) $manifest['sample_count']
             && (int) $record->duration_ms === (int) $manifest['duration_ms']
             && $record->units === $manifest['units']
@@ -818,6 +821,7 @@ class EcgRecordingController extends Controller
             'device_offset_minutes' => $recording->device_offset_minutes,
             'lead_configuration' => $recording->lead_configuration,
             'sampling_rate' => (int) $recording->sampling_rate,
+            'speed_mm_s' => $recording->speed_mm_s === null ? null : (int) $recording->speed_mm_s,
             'sample_count' => (int) $recording->sample_count,
             'duration_ms' => (int) $recording->duration_ms,
             'units' => $recording->units,
