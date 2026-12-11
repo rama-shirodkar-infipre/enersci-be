@@ -230,6 +230,7 @@ class CoreMasterController extends Controller
             'service_mode_id' => ['sometimes', 'integer', 'exists:service_modes,id'],
             'currency_id' => ['sometimes', 'integer', 'exists:currencies,id'],
             'plan_id' => ['sometimes', 'integer', 'exists:subscription_plans,id'],
+            'application_type' => ['sometimes', Rule::in(['agent', 'driver'])],
         ]);
 
         $query = DB::table($config['table']);
@@ -415,6 +416,10 @@ class CoreMasterController extends Controller
                     $builder->{$method}($config['table'].'.'.$column, 'like', $search);
                 }
             });
+        }
+
+        if ($resource === 'field-document-types' && isset($filters['application_type'])) {
+            $query->where('field_document_types.application_type', $filters['application_type']);
         }
 
         if (isset($config['sort'])) {

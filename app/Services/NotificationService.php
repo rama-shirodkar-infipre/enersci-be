@@ -110,6 +110,54 @@ class NotificationService
         ];
     }
 
+    /** Send an administrator-authored message and retain its channel delivery status. */
+    public function sendManualMessage(int $userId, string $channel, string $subject, string $body, string $eventKey, ?int $templateId = null): array
+    {
+        $user = DB::table('users')->where('id', $userId)->first();
+        if (! $user) {
+            return ['user_id' => $userId, 'state' => 'failed', 'error_code' => 'recipient_not_found'];
+        }
+        $delivery = $this->startDelivery($userId, $templateId, $eventKey, $channel);
+        if (! $delivery['created']) {
+            return ['user_id' => $userId, 'delivery_id' => $delivery['id'], 'state' => 'duplicate'];
+        }
+
+        try {
+            $subject = str_replace('{{ recipient_name }}', (string) $user->name, $subject);
+            $body = str_replace('{{ recipient_name }}', (string) $user->name, $body);
+            if ($channel === 'email') {
+                if (! filter_var($user->email, FILTER_VALIDATE_EMAIL)) {
+                    throw new \RuntimeException('recipient_email_missing');
+                }
+                Mail::raw($body, fn ($message) => $message->to($user->email)->subject($subject));
+                $providerReference = 'mail_sent';
+            } elseif ($channel === 'push') {
+                $devices = DB::table('push_devices')->where('user_id', $userId)->whereNull('revoked_at')->get();
+                if ($devices->isEmpty()) {
+                    throw new \RuntimeException('push_device_not_registered');
+                }
+                $providerReference = null;
+                foreach ($devices as $device) {
+                    $providerReference = $this->firebase->send(decrypt($device->token_encrypted), $subject, $body);
+                    DB::table('push_devices')->where('id', $device->id)->update(['last_seen_at' => now()]);
+                }
+            } else {
+                throw new \RuntimeException($channel.'_provider_not_configured');
+            }
+            DB::table('notification_deliveries')->where('id', $delivery['id'])->update([
+                'state' => 'delivered', 'provider_reference' => $providerReference, 'delivered_at' => now(),
+            ]);
+            $state = 'delivered';
+            $errorCode = null;
+        } catch (Throwable $exception) {
+            $errorCode = substr($exception->getMessage(), 0, 100);
+            DB::table('notification_deliveries')->where('id', $delivery['id'])->update(['state' => 'failed', 'error_code' => $errorCode]);
+            $state = 'failed';
+        }
+
+        return ['user_id' => $userId, 'delivery_id' => $delivery['id'], 'state' => $state, 'error_code' => $errorCode];
+    }
+
     private function createInboxNotification(int $userId, object $template, string $eventKey, array $values, string $name): void
     {
         $delivery = $this->startDelivery($userId, (int) $template->id, $eventKey, 'in_app');
@@ -162,7 +210,7 @@ class NotificationService
                     $message->to($user->email)->subject($subject);
                 });
                 $providerReference = 'mail_sent';
-            } else {
+            } elseif ($channel === 'push') {
                 $devices = DB::table('push_devices')->where('user_id', $user->id)->whereNull('revoked_at')->get();
                 if ($devices->isEmpty()) {
                     throw new \RuntimeException('push_device_not_registered');
@@ -181,6 +229,8 @@ class NotificationService
                         throw $exception;
                     }
                 }
+            } else {
+                throw new \RuntimeException($channel.'_provider_not_configured');
             }
 
             DB::table('notification_deliveries')->where('id', $delivery['id'])->update([
