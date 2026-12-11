@@ -7,6 +7,7 @@ use App\Models\User;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -71,23 +72,74 @@ class FacilityController extends Controller
 
         $filters = $request->validate([
             'search' => ['sometimes', 'string', 'max:100'],
+            'type_id' => ['sometimes', 'integer', 'exists:facility_types,id'],
+            'region_id' => ['sometimes', 'integer', 'exists:regions,id'],
+            'capability_id' => ['sometimes', 'integer', 'exists:facility_capabilities,id'],
             'is_active' => ['sometimes', 'boolean'],
             'verified' => ['sometimes', 'boolean'],
+            'sort' => ['sometimes', 'in:name,nearest,emergency_capable,device_count'],
+            'latitude' => ['required_if:sort,nearest', 'nullable', 'numeric', 'between:-90,90'],
+            'longitude' => ['required_if:sort,nearest', 'nullable', 'numeric', 'between:-180,180'],
+            'per_page' => ['sometimes', 'integer', 'between:1,100'],
         ]);
 
-        $facilities = $this->facilityQuery()
-            ->when(isset($filters['search']), fn (Builder $query) => $query->where('facilities.name', 'like', '%'.$filters['search'].'%'))
+        $search = trim($filters['search'] ?? '');
+        $facilitiesQuery = $this->facilityQuery()
+            ->when($search !== '', function (Builder $query) use ($search): void {
+                $term = '%'.$search.'%';
+                $query->where(function (Builder $query) use ($term): void {
+                    $query->where('facilities.name', 'like', $term)
+                        ->orWhere('regions.name', 'like', $term)
+                        ->orWhere('facility_types.name', 'like', $term)
+                        ->orWhereExists(function (Builder $capabilities) use ($term): void {
+                            $capabilities->selectRaw('1')
+                                ->from('facility_capability_assignments')
+                                ->join('facility_capabilities', 'facility_capabilities.id', '=', 'facility_capability_assignments.capability_id')
+                                ->whereColumn('facility_capability_assignments.facility_id', 'facilities.id')
+                                ->where('facility_capability_assignments.is_available', true)
+                                ->where('facility_capabilities.name', 'like', $term);
+                        });
+                });
+            })
+            ->when(isset($filters['type_id']), fn (Builder $query) => $query->where('facilities.type_id', $filters['type_id']))
+            ->when(isset($filters['region_id']), fn (Builder $query) => $query->where('facilities.region_id', $filters['region_id']))
+            ->when(isset($filters['capability_id']), fn (Builder $query) => $query->whereExists(function (Builder $capabilities) use ($filters): void {
+                $capabilities->selectRaw('1')
+                    ->from('facility_capability_assignments')
+                    ->whereColumn('facility_capability_assignments.facility_id', 'facilities.id')
+                    ->where('facility_capability_assignments.capability_id', $filters['capability_id'])
+                    ->where('facility_capability_assignments.is_available', true);
+            }))
             ->when(isset($filters['is_active']), fn (Builder $query) => $query->where('facilities.is_active', $filters['is_active']))
             ->when(isset($filters['verified']), function (Builder $query) use ($filters): void {
                 $filters['verified']
                     ? $query->whereNotNull('facilities.verified_at')
                     : $query->whereNull('facilities.verified_at');
-            })
-            ->orderBy('facilities.name')
-            ->orderBy('facilities.id')
-            ->paginate(20);
+            });
 
-        return response()->json($facilities->through(fn (object $facility): array => $this->facilitySummary($facility)));
+        $sort = $filters['sort'] ?? 'name';
+        if ($sort === 'nearest') {
+            $facilitiesQuery->whereNotNull('facilities.latitude')->whereNotNull('facilities.longitude')
+                ->orderByRaw(
+                    '(6371 * acos(cos(radians(?)) * cos(radians(facilities.latitude)) * cos(radians(facilities.longitude) - radians(?)) + sin(radians(?)) * sin(radians(facilities.latitude))))',
+                    [$filters['latitude'], $filters['longitude'], $filters['latitude']],
+                );
+        } elseif ($sort === 'emergency_capable') {
+            $facilitiesQuery->orderByRaw("EXISTS (SELECT 1 FROM facility_capability_assignments fca JOIN facility_capabilities fc ON fc.id = fca.capability_id WHERE fca.facility_id = facilities.id AND fca.is_available = 1 AND fc.code = 'emergency_care') DESC");
+        } elseif ($sort === 'device_count') {
+            $facilitiesQuery->orderByRaw("(SELECT COUNT(*) FROM facility_device_assignments fda WHERE fda.facility_id = facilities.id AND fda.status = 'active') DESC");
+        }
+
+        $facilities = $facilitiesQuery->orderBy('facilities.name')
+            ->orderBy('facilities.id')
+            ->paginate($filters['per_page'] ?? 20);
+
+        $rows = $this->adminFacilitySummaries($facilities->getCollection());
+        $response = $facilities->through(fn (object $facility): array => $rows[(int) $facility->id]);
+        $responseData = $response->toArray();
+        $responseData['summary'] = $this->facilityNetworkSummary();
+
+        return response()->json($responseData);
     }
 
     /** Show full facility details to an admin, including unchecked contacts. */
@@ -112,7 +164,12 @@ class FacilityController extends Controller
             return response()->json(['message' => 'Admin access is required.'], 403);
         }
 
-        $validated = $request->validate($this->facilityRules(true));
+        $validated = $request->validate($this->facilityRules(true) + [
+            'coordinator' => ['sometimes', 'array'],
+            'coordinator.name' => ['required_with:coordinator', 'string', 'min:2', 'max:160'],
+            'coordinator.phone' => ['required_with:coordinator', 'string', 'max:25'],
+            'coordinator.email' => ['sometimes', 'nullable', 'email', 'max:255'],
+        ]);
         $masterError = $this->activeFacilityMastersError($validated['type_id'], $validated['region_id']);
         if ($masterError) {
             return $masterError;
@@ -143,6 +200,18 @@ class FacilityController extends Controller
                 'created_at' => $now,
                 'updated_at' => $now,
             ]);
+            if (isset($validated['coordinator'])) {
+                DB::table('facility_contacts')->insert([
+                    'facility_id' => $facilityId,
+                    'name' => trim($validated['coordinator']['name']),
+                    'role_title' => 'Facility Coordinator',
+                    'phone' => $validated['coordinator']['phone'],
+                    'email' => $validated['coordinator']['email'] ?? null,
+                    'verified_at' => null,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
             $this->recordAudit((int) $request->user()->id, 'facility.created', 'facility', $facilityId);
 
             return $facilityId;
@@ -919,6 +988,128 @@ class FacilityController extends Controller
         ];
     }
 
+    /** Build facility list rows with the operational fields used by the admin directory. */
+    private function adminFacilitySummaries(Collection $facilities): array
+    {
+        $facilityIds = $facilities->pluck('id')->map(fn (mixed $id): int => (int) $id)->all();
+        if ($facilityIds === []) {
+            return [];
+        }
+
+        $capabilities = DB::table('facility_capability_assignments')
+            ->join('facility_capabilities', 'facility_capabilities.id', '=', 'facility_capability_assignments.capability_id')
+            ->whereIn('facility_capability_assignments.facility_id', $facilityIds)
+            ->where('facility_capability_assignments.is_available', true)
+            ->where('facility_capabilities.is_active', true)
+            ->orderBy('facility_capabilities.name')
+            ->get([
+                'facility_capability_assignments.facility_id',
+                'facility_capabilities.id',
+                'facility_capabilities.code',
+                'facility_capabilities.name',
+            ])->groupBy('facility_id');
+
+        $deviceCounts = DB::table('facility_device_assignments')
+            ->whereIn('facility_id', $facilityIds)
+            ->where('status', 'active')
+            ->select('facility_id', DB::raw('COUNT(*) as total'))
+            ->groupBy('facility_id')
+            ->pluck('total', 'facility_id');
+
+        $specialistCounts = DB::table('clinician_facility_affiliations')
+            ->join('clinician_profiles', 'clinician_profiles.user_id', '=', 'clinician_facility_affiliations.clinician_id')
+            ->join('users', 'users.id', '=', 'clinician_profiles.user_id')
+            ->whereIn('clinician_facility_affiliations.facility_id', $facilityIds)
+            ->where('clinician_profiles.verification_status', 'verified')
+            ->where('users.status', 'active')
+            ->where(fn (Builder $query) => $query->whereNull('clinician_facility_affiliations.starts_at')->orWhere('clinician_facility_affiliations.starts_at', '<=', now()->toDateString()))
+            ->where(fn (Builder $query) => $query->whereNull('clinician_facility_affiliations.ends_at')->orWhere('clinician_facility_affiliations.ends_at', '>=', now()->toDateString()))
+            ->select('clinician_facility_affiliations.facility_id', DB::raw('COUNT(DISTINCT clinician_facility_affiliations.clinician_id) as total'))
+            ->groupBy('clinician_facility_affiliations.facility_id')
+            ->pluck('total', 'facility_id');
+
+        $referrals = DB::table('referrals')
+            ->whereIn('destination_facility_id', $facilityIds)
+            ->select('destination_facility_id', 'status', DB::raw('COUNT(*) as total'))
+            ->groupBy('destination_facility_id', 'status')
+            ->get()
+            ->groupBy('destination_facility_id');
+
+        $latestReferralStatuses = DB::table('referrals')
+            ->whereIn('destination_facility_id', $facilityIds)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->get(['destination_facility_id', 'status'])
+            ->unique('destination_facility_id')
+            ->keyBy('destination_facility_id');
+
+        $rows = [];
+        foreach ($facilities as $facility) {
+            $facilityId = (int) $facility->id;
+            $capabilityRows = $capabilities->get($facilityId, collect());
+            $referralRows = $referrals->get($facilityId, collect());
+            $referralCounts = $referralRows->mapWithKeys(fn (object $row): array => [$row->status => (int) $row->total])->all();
+
+            $rows[$facilityId] = array_merge($this->facilitySummary($facility), [
+                'capabilities' => $capabilityRows->map(fn (object $capability): array => [
+                    'id' => (int) $capability->id,
+                    'code' => $capability->code,
+                    'name' => $capability->name,
+                ])->values()->all(),
+                'device_count' => (int) ($deviceCounts[$facilityId] ?? 0),
+                'specialist_support' => [
+                    'enabled' => (int) ($specialistCounts[$facilityId] ?? 0) > 0,
+                    'clinician_count' => (int) ($specialistCounts[$facilityId] ?? 0),
+                ],
+                'referral_status' => [
+                    'active_count' => (int) ($referralCounts['submitted'] ?? 0)
+                        + (int) ($referralCounts['accepted'] ?? 0)
+                        + (int) ($referralCounts['arrived'] ?? 0),
+                    'latest_status' => $latestReferralStatuses->get($facilityId)?->status,
+                    'by_status' => $referralCounts,
+                ],
+            ]);
+        }
+
+        return $rows;
+    }
+
+    /** Return summary metrics shown above the admin facility directory. */
+    private function facilityNetworkSummary(): array
+    {
+        $connected = DB::table('facilities')->where('is_active', true)->whereNotNull('verified_at');
+
+        return [
+            'connected_facilities' => (clone $connected)->count(),
+            'emergency_capable' => DB::table('facility_capability_assignments')
+                ->join('facility_capabilities', 'facility_capabilities.id', '=', 'facility_capability_assignments.capability_id')
+                ->join('facilities', 'facilities.id', '=', 'facility_capability_assignments.facility_id')
+                ->where('facility_capability_assignments.is_available', true)
+                ->whereNotNull('facility_capability_assignments.verified_at')
+                ->where('facility_capabilities.code', 'emergency_care')
+                ->where('facilities.is_active', true)
+                ->whereNotNull('facilities.verified_at')
+                ->distinct('facilities.id')->count('facilities.id'),
+            'institutional_devices' => DB::table('facility_device_assignments')
+                ->join('facilities', 'facilities.id', '=', 'facility_device_assignments.facility_id')
+                ->where('facility_device_assignments.status', 'active')
+                ->where('facilities.is_active', true)
+                ->whereNotNull('facilities.verified_at')
+                ->count(),
+            'remote_support_enabled' => DB::table('clinician_facility_affiliations')
+                ->join('clinician_profiles', 'clinician_profiles.user_id', '=', 'clinician_facility_affiliations.clinician_id')
+                ->join('users', 'users.id', '=', 'clinician_profiles.user_id')
+                ->join('facilities', 'facilities.id', '=', 'clinician_facility_affiliations.facility_id')
+                ->where('clinician_profiles.verification_status', 'verified')
+                ->where('users.status', 'active')
+                ->where('facilities.is_active', true)
+                ->whereNotNull('facilities.verified_at')
+                ->where(fn (Builder $query) => $query->whereNull('clinician_facility_affiliations.starts_at')->orWhere('clinician_facility_affiliations.starts_at', '<=', now()->toDateString()))
+                ->where(fn (Builder $query) => $query->whereNull('clinician_facility_affiliations.ends_at')->orWhere('clinician_facility_affiliations.ends_at', '>=', now()->toDateString()))
+                ->distinct('facilities.id')->count('facilities.id'),
+        ];
+    }
+
     private function facilityData(object $facility, bool $includeUnverifiedContacts): array
     {
         $data = $this->facilitySummary($facility);
@@ -987,6 +1178,56 @@ class FacilityController extends Controller
                 'starts_at' => $clinician->starts_at,
                 'ends_at' => $clinician->ends_at,
             ])->all();
+
+        if ($includeUnverifiedContacts) {
+            $data['institutional_devices'] = DB::table('facility_device_assignments')
+                ->join('devices', 'devices.id', '=', 'facility_device_assignments.device_id')
+                ->join('device_models', 'device_models.id', '=', 'devices.model_id')
+                ->join('device_vendors', 'device_vendors.id', '=', 'devices.vendor_id')
+                ->leftJoin('users as custodians', 'custodians.id', '=', 'facility_device_assignments.custodian_id')
+                ->where('facility_device_assignments.facility_id', $facility->id)
+                ->where('facility_device_assignments.status', 'active')
+                ->orderBy('devices.serial_number')
+                ->get([
+                    'facility_device_assignments.id as assignment_id',
+                    'facility_device_assignments.assigned_at',
+                    'facility_device_assignments.custodian_id',
+                    'custodians.name as custodian_name',
+                    'devices.id as device_id',
+                    'devices.serial_number',
+                    'devices.firmware',
+                    'device_models.code as model_code',
+                    'device_models.name as model_name',
+                    'device_vendors.code as vendor_code',
+                    'device_vendors.name as vendor_name',
+                ])->map(fn (object $device): array => [
+                    'assignment_id' => (int) $device->assignment_id,
+                    'assigned_at' => $device->assigned_at,
+                    'custodian' => $device->custodian_id === null ? null : [
+                        'id' => (int) $device->custodian_id,
+                        'name' => $device->custodian_name,
+                    ],
+                    'device' => [
+                        'id' => (int) $device->device_id,
+                        'serial_number' => $device->serial_number,
+                        'firmware' => $device->firmware,
+                        'model' => ['code' => $device->model_code, 'name' => $device->model_name],
+                        'vendor' => ['code' => $device->vendor_code, 'name' => $device->vendor_name],
+                    ],
+                ])->all();
+
+            $data['referral_summary'] = DB::table('referrals')
+                ->where('destination_facility_id', $facility->id)
+                ->select('status', DB::raw('COUNT(*) as total'))
+                ->groupBy('status')
+                ->get()
+                ->mapWithKeys(fn (object $row): array => [$row->status => (int) $row->total])
+                ->all();
+            $data['specialist_support'] = [
+                'enabled' => count($data['clinicians']) > 0,
+                'clinician_count' => count($data['clinicians']),
+            ];
+        }
 
         return $data;
     }
