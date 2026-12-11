@@ -217,6 +217,7 @@ Route::prefix('v1')->group(function (): void {
         Route::post('/admin/facilities/{facility}/deactivate', [FacilityController::class, 'deactivate']);
         Route::post('/admin/facilities/{facility}/contacts', [FacilityController::class, 'addContact']);
         Route::patch('/admin/facilities/{facility}/contacts/{contact}', [FacilityController::class, 'updateContact']);
+        Route::post('/admin/facilities/{facility}/devices', [FacilityController::class, 'assignDevice']);
         Route::post('/admin/facility-contacts/{contact}/verify', [FacilityController::class, 'verifyContact']);
         Route::put('/admin/facilities/{facility}/capabilities', [FacilityController::class, 'setCapabilities']);
         Route::put('/admin/facilities/{facility}/hours', [FacilityController::class, 'saveHours']);

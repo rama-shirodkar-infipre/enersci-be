@@ -410,6 +410,75 @@ class FacilityController extends Controller
         return response()->json(['data' => DB::table('facility_contacts')->where('id', $contact)->first()]);
     }
 
+    /** Assign an available ECG device to a facility. */
+    public function assignDevice(Request $request, int $facility): JsonResponse
+    {
+        $adminId = (int) $request->user()->id;
+        if (! $this->isAdmin($adminId)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+
+        $validated = $request->validate([
+            'device_id' => ['required', 'integer', 'exists:devices,id'],
+            'custodian_id' => ['sometimes', 'nullable', 'integer', 'exists:users,id'],
+        ]);
+
+        $result = DB::transaction(function () use ($facility, $validated, $adminId): array|JsonResponse {
+            $facilityRecord = DB::table('facilities')->where('id', $facility)->lockForUpdate()->first();
+            if (! $facilityRecord) {
+                return response()->json(['message' => 'Facility not found.'], 404);
+            }
+            if (! $facilityRecord->is_active) {
+                return response()->json(['message' => 'An inactive facility cannot receive devices.'], 409);
+            }
+
+            $device = DB::table('devices')->where('id', $validated['device_id'])->lockForUpdate()->first();
+            if (! $device) {
+                return response()->json(['message' => 'Device not found.'], 404);
+            }
+            if ($device->stock_status !== 'available') {
+                return response()->json(['message' => 'Only an available device can be assigned to a facility.'], 409);
+            }
+
+            $hasActiveFacilityAssignment = DB::table('facility_device_assignments')
+                ->where('device_id', $device->id)
+                ->where('status', 'active')
+                ->exists();
+            $hasActivePatientAssignment = DB::table('device_assignments')
+                ->where('device_id', $device->id)
+                ->where('status', 'active')
+                ->whereNull('assigned_to')
+                ->exists();
+            if ($hasActiveFacilityAssignment || $hasActivePatientAssignment) {
+                return response()->json(['message' => 'This device already has an active assignment.'], 409);
+            }
+
+            $now = now();
+            $assignmentId = DB::table('facility_device_assignments')->insertGetId([
+                'facility_id' => $facility,
+                'device_id' => $device->id,
+                'custodian_id' => $validated['custodian_id'] ?? null,
+                'status' => 'active',
+                'assigned_at' => $now,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            DB::table('devices')->where('id', $device->id)->update([
+                'stock_status' => 'assigned',
+                'updated_at' => $now,
+            ]);
+            $this->recordAudit($adminId, 'facility.device_assigned', 'facility_device_assignment', $assignmentId);
+
+            return ['assignment_id' => $assignmentId];
+        });
+
+        if ($result instanceof JsonResponse) {
+            return $result;
+        }
+
+        return response()->json(['data' => $this->adminFacilityData($facility)], 201);
+    }
+
     /** Replace a facility's available service capabilities. */
     public function setCapabilities(Request $request, int $facility): JsonResponse
     {
