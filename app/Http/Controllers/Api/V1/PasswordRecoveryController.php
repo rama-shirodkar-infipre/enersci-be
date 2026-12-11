@@ -7,6 +7,7 @@ use App\Models\User;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Str;
@@ -47,13 +48,28 @@ class PasswordRecoveryController extends Controller
 
         $status = Password::reset(
             $validated,
-            function (User $user, #[\SensitiveParameter] string $password): void {
+            function (User $user, #[\SensitiveParameter] string $password) use ($request): void {
                 $user->forceFill([
                     'password' => $password,
                     'remember_token' => Str::random(60),
                 ])->save();
 
                 $user->tokens()->delete();
+                DB::table('user_onboarding_steps')->where('user_id', $user->id)->where('step_key', 'password_changed')->update([
+                    'status' => 'done',
+                    'completed_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                DB::table('audit_events')->insert([
+                    'actor_id' => $user->id,
+                    'action' => 'auth.password_reset',
+                    'resource_type' => 'user',
+                    'resource_id' => (string) $user->id,
+                    'purpose' => 'Reset account password',
+                    'ip_address' => $request->ip(),
+                    'trace_id' => $request->header('X-Trace-Id'),
+                    'created_at' => now(),
+                ]);
                 event(new PasswordReset($user));
             },
         );
@@ -62,6 +78,20 @@ class PasswordRecoveryController extends Controller
             return response()->json([
                 'message' => 'The reset token is invalid or expired. Request a new password reset email.',
             ], 422);
+        }
+
+        $user = User::query()->where('email', $validated['email'])->first();
+        if ($user?->status === 'pending_verification') {
+            $onboardingToken = $user->createToken('staff-onboarding', ['onboarding'])->plainTextToken;
+
+            return response()->json([
+                'message' => 'Password set. Use the onboarding token to complete MFA setup while your account is pending approval.',
+                'data' => [
+                    'token_type' => 'Bearer',
+                    'access_token' => $onboardingToken,
+                    'onboarding_only' => true,
+                ],
+            ]);
         }
 
         return response()->json([

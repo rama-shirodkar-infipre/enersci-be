@@ -16,7 +16,7 @@ class User extends Authenticatable
     use HasApiTokens, HasFactory, Notifiable;
 
     /** @var list<string> */
-    protected $fillable = ['name', 'email', 'phone', 'password', 'status', 'preferred_locale_id'];
+    protected $fillable = ['name', 'email', 'phone', 'password', 'status', 'mfa_required', 'preferred_locale_id'];
 
     /** @var list<string> */
     protected $hidden = ['password', 'remember_token'];
@@ -37,6 +37,7 @@ class User extends Authenticatable
         return [
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
+            'mfa_required' => 'boolean',
         ];
     }
 }
