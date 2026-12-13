@@ -69,7 +69,7 @@ class AdminTranslationController extends Controller
         return response()->json($query->paginate($filters['per_page'] ?? 50));
     }
 
-    /** Create a new draft or update the latest draft for a catalogue key. */
+    /** Create a translation draft, or publish it immediately when requested. */
     public function store(Request $request): JsonResponse
     {
         $adminId = (int) $request->user()->id;
@@ -85,6 +85,7 @@ class AdminTranslationController extends Controller
             'value' => ['required', 'string', 'max:10000'],
             'source_value' => ['required', 'string', 'max:10000'],
             'translator_note' => ['nullable', 'string', 'max:2000'],
+            'publish' => ['sometimes', 'boolean'],
         ]);
 
         if (! DB::table('locales')->where('id', $validated['locale_id'])->where('is_active', true)->exists()) {
@@ -92,7 +93,8 @@ class AdminTranslationController extends Controller
         }
 
         $namespace = $validated['application'].'.'.$validated['module'];
-        $entryId = DB::transaction(function () use ($validated, $namespace, $adminId, $request): int {
+        $publishImmediately = (bool) ($validated['publish'] ?? false);
+        $entryId = DB::transaction(function () use ($validated, $namespace, $adminId, $request, $publishImmediately): int {
             $latest = DB::table('translation_entries')
                 ->where('namespace', $namespace)
                 ->where('translation_key', $validated['translation_key'])
@@ -109,6 +111,15 @@ class AdminTranslationController extends Controller
                 ->where('state', 'draft')
                 ->update(['state' => 'superseded', 'updated_at' => $now]);
 
+            if ($publishImmediately) {
+                DB::table('translation_entries')
+                    ->where('namespace', $namespace)
+                    ->where('translation_key', $validated['translation_key'])
+                    ->where('locale_id', $validated['locale_id'])
+                    ->where('state', 'published')
+                    ->update(['state' => 'superseded', 'updated_at' => $now]);
+            }
+
             $entryId = (int) DB::table('translation_entries')->insertGetId([
                 'namespace' => $namespace,
                 'translation_key' => $validated['translation_key'],
@@ -116,14 +127,21 @@ class AdminTranslationController extends Controller
                 'source_value' => $validated['source_value'],
                 'value' => $validated['value'],
                 'version' => ((int) ($latest->version ?? 0)) + 1,
-                'state' => 'draft',
+                'state' => $publishImmediately ? 'published' : 'draft',
                 'translator_note' => $validated['translator_note'] ?? null,
                 'updated_by' => $adminId,
                 'created_at' => $now,
                 'updated_at' => $now,
             ]);
 
-            $this->recordAudit($adminId, 'translation.draft_created', $entryId, $namespace, $validated['translation_key'], $request);
+            $this->recordAudit(
+                $adminId,
+                $publishImmediately ? 'translation.published_directly' : 'translation.draft_created',
+                $entryId,
+                $namespace,
+                $validated['translation_key'],
+                $request,
+            );
 
             return $entryId;
         });
@@ -131,7 +149,7 @@ class AdminTranslationController extends Controller
         return response()->json(['data' => $this->entryData($entryId)], 201);
     }
 
-    /** Update the latest entry only while it remains a draft. */
+    /** Update a draft, with an option to publish it in the same request. */
     public function updateDraft(Request $request, int $entry): JsonResponse
     {
         $adminId = (int) $request->user()->id;
@@ -143,9 +161,11 @@ class AdminTranslationController extends Controller
             'value' => ['required', 'string', 'max:10000'],
             'source_value' => ['required', 'string', 'max:10000'],
             'translator_note' => ['nullable', 'string', 'max:2000'],
+            'publish' => ['sometimes', 'boolean'],
         ]);
 
-        $result = DB::transaction(function () use ($entry, $validated, $adminId, $request): JsonResponse|bool {
+        $publishImmediately = (bool) ($validated['publish'] ?? false);
+        $result = DB::transaction(function () use ($entry, $validated, $adminId, $request, $publishImmediately): JsonResponse|bool {
             $record = DB::table('translation_entries')->where('id', $entry)->lockForUpdate()->first();
             if (! $record) {
                 return response()->json(['message' => 'Translation entry not found.'], 404);
@@ -154,14 +174,46 @@ class AdminTranslationController extends Controller
                 return response()->json(['message' => 'Only draft translations can be edited. Save a new draft version for a published translation.'], 409);
             }
 
+            if ($publishImmediately) {
+                $latestVersion = DB::table('translation_entries')
+                    ->where('namespace', $record->namespace)
+                    ->where('translation_key', $record->translation_key)
+                    ->where('locale_id', $record->locale_id)
+                    ->max('version');
+                if ((int) $latestVersion !== (int) $record->version) {
+                    return response()->json(['message' => 'Only the latest draft version can be published.'], 409);
+                }
+                if (! DB::table('locales')->where('id', $record->locale_id)->where('is_active', true)->exists()) {
+                    return response()->json(['message' => 'The locale must be active before this translation can be published.'], 409);
+                }
+            }
+
+            $now = now();
+            if ($publishImmediately) {
+                DB::table('translation_entries')
+                    ->where('namespace', $record->namespace)
+                    ->where('translation_key', $record->translation_key)
+                    ->where('locale_id', $record->locale_id)
+                    ->where('state', 'published')
+                    ->update(['state' => 'superseded', 'updated_at' => $now]);
+            }
+
             DB::table('translation_entries')->where('id', $entry)->update([
                 'value' => $validated['value'],
                 'source_value' => $validated['source_value'],
                 'translator_note' => $validated['translator_note'] ?? null,
+                'state' => $publishImmediately ? 'published' : 'draft',
                 'updated_by' => $adminId,
-                'updated_at' => now(),
+                'updated_at' => $now,
             ]);
-            $this->recordAudit($adminId, 'translation.draft_updated', $entry, $record->namespace, $record->translation_key, $request);
+            $this->recordAudit(
+                $adminId,
+                $publishImmediately ? 'translation.published_directly' : 'translation.draft_updated',
+                $entry,
+                $record->namespace,
+                $record->translation_key,
+                $request,
+            );
 
             return true;
         });
