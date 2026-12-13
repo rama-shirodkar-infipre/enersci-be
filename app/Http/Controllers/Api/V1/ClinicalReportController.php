@@ -523,6 +523,7 @@ class ClinicalReportController extends Controller
             'version' => $row->current_version === null ? null : (int) $row->current_version,
             'state' => $row->state,
             'consultation_state' => $row->consultation_state,
+            'consultation_ended_at' => $row->ends_at,
             'report_target_minutes' => $reportTargetMinutes,
             'report_due_at' => $reportDueAt?->toIso8601String(),
             'report_overdue' => $reportDueAt !== null && now()->greaterThan($reportDueAt) && ! in_array($row->state, ['released', 'signed'], true),
