@@ -338,9 +338,6 @@ class AdminOperationsController extends Controller
             return response()->json(['message' => 'The invitation, password, and MFA steps must be completed before approval.'], 409);
         }
 
-        $this->completeUserTimelineStep($user, 'admin_approved', ['approved_by' => $adminId]);
-        $this->audit($adminId, 'admin.user_approved', 'user', (string) $user, [], $request);
-
         try {
             $record->notify(new StaffAccessApprovedNotification);
         } catch (Throwable $exception) {
@@ -358,9 +355,11 @@ class AdminOperationsController extends Controller
         }
 
         DB::transaction(function () use ($record, $user, $adminId, $request): void {
+            $this->completeUserTimelineStep($user, 'admin_approved', ['approved_by' => $adminId]);
             $record->forceFill(['status' => 'active'])->save();
             $this->completeUserTimelineStep($user, 'user_verified', ['verified_by' => $adminId]);
             $this->completeUserTimelineStep($user, 'platform_access', ['enabled_by' => $adminId]);
+            $this->audit($adminId, 'admin.user_approved', 'user', (string) $user, [], $request);
             $this->audit($adminId, 'admin.user_verified', 'user', (string) $user, [], $request);
             $this->audit($adminId, 'admin.user_access_enabled', 'user', (string) $user, [], $request);
         });
@@ -411,7 +410,7 @@ class AdminOperationsController extends Controller
 
     public function permissions(Request $request): JsonResponse
     {
-        if (! $this->isAdmin((int) $request->user()->id)) {
+        if (! $this->isAdministrator((int) $request->user()->id)) {
             return response()->json(['message' => 'Admin access is required.'], 403);
         }
         $roles = DB::table('roles')->where('is_active', true)->orderBy('name')->get(['id', 'code', 'name', 'description', 'scope'])->map(fn (object $r): array => ['id' => (int) $r->id, 'code' => $r->code, 'name' => $r->name, 'description' => $r->description, 'scope' => $r->scope, 'permissions' => DB::table('role_permissions')->join('permissions', 'permissions.id', '=', 'role_permissions.permission_id')->where('role_permissions.role_id', $r->id)->orderBy('permissions.name')->get(['permissions.id', 'permissions.code', 'permissions.name', 'permissions.description'])]);
@@ -422,7 +421,7 @@ class AdminOperationsController extends Controller
     public function updateRolePermissions(Request $request, int $role): JsonResponse
     {
         $adminId = (int) $request->user()->id;
-        if (! $this->isAdmin($adminId)) {
+        if (! $this->isAdministrator($adminId)) {
             return response()->json(['message' => 'Admin access is required.'], 403);
         }
         $v = $request->validate(['permission_ids' => ['required', 'array'], 'permission_ids.*' => ['integer', 'distinct', 'exists:permissions,id']]);
@@ -442,7 +441,7 @@ class AdminOperationsController extends Controller
 
     public function storeRole(Request $request): JsonResponse
     {
-        if (! $this->isAdmin((int) $request->user()->id)) {
+        if (! $this->isAdministrator((int) $request->user()->id)) {
             return response()->json(['message' => 'Admin access is required.'], 403);
         }
         $values = $request->validate(['code' => ['required', 'string', 'max:50', 'alpha_dash', 'unique:roles,code'], 'name' => ['required', 'string', 'max:100'], 'description' => ['nullable', 'string', 'max:255'], 'scope' => ['nullable', Rule::in(['all_regions', 'assigned_regions', 'own_records', 'national_read_only'])], 'permission_ids' => ['sometimes', 'array'], 'permission_ids.*' => ['integer', 'distinct', 'exists:permissions,id']]);
@@ -462,7 +461,7 @@ class AdminOperationsController extends Controller
 
     public function updateRole(Request $request, int $role): JsonResponse
     {
-        if (! $this->isAdmin((int) $request->user()->id)) {
+        if (! $this->isAdministrator((int) $request->user()->id)) {
             return response()->json(['message' => 'Admin access is required.'], 403);
         }
         if (! DB::table('roles')->where('id', $role)->exists()) {
@@ -792,6 +791,22 @@ class AdminOperationsController extends Controller
 
     private function isAdmin(int $userId): bool
     {
+        if (request()->attributes->get('module_permission_authorized') && (int) request()->user()?->id === $userId) {
+            return true;
+        }
+
         return DB::table('role_assignments')->where('user_id', $userId)->where('role_id', 2)->where(fn (Builder $q) => $q->whereNull('starts_at')->orWhere('starts_at', '<=', now()))->where(fn (Builder $q) => $q->whereNull('ends_at')->orWhere('ends_at', '>', now()))->exists();
+    }
+
+    private function isAdministrator(int $userId): bool
+    {
+        return DB::table('role_assignments')
+            ->join('roles', 'roles.id', '=', 'role_assignments.role_id')
+            ->where('role_assignments.user_id', $userId)
+            ->whereIn('roles.code', ['admin', 'super_admin'])
+            ->where('roles.is_active', true)
+            ->where(fn (Builder $query) => $query->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now()))
+            ->where(fn (Builder $query) => $query->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now()))
+            ->exists();
     }
 }

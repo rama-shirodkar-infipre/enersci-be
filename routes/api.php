@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\V1\AdminAccountController;
 use App\Http\Controllers\Api\V1\AdminDashboardController;
 use App\Http\Controllers\Api\V1\AdminExportController;
+use App\Http\Controllers\Api\V1\AdminModulePermissionController;
 use App\Http\Controllers\Api\V1\AdminOperationsController;
 use App\Http\Controllers\Api\V1\AdminTranslationController;
 use App\Http\Controllers\Api\V1\AgentApplicationController;
@@ -28,8 +29,8 @@ use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\PasswordRecoveryController;
 use App\Http\Controllers\Api\V1\PatientAdministrationController;
 use App\Http\Controllers\Api\V1\PatientProfileController;
-use App\Http\Controllers\Api\V1\PolicyController;
 use App\Http\Controllers\Api\V1\PlatformConfigurationController;
+use App\Http\Controllers\Api\V1\PolicyController;
 use App\Http\Controllers\Api\V1\PrivacyDataRightsController;
 use App\Http\Controllers\Api\V1\SubscriptionController;
 use App\Http\Controllers\Api\V1\SupportTicketController;
@@ -54,9 +55,12 @@ Route::prefix('v1')->group(function (): void {
 
     Route::middleware([EnforcePlatformSessionTimeout::class, 'auth:sanctum'])->group(function (): void {
         Route::post('/me/onboarding/mfa', [AuthController::class, 'completeOnboardingMfa'])->middleware('ability:onboarding');
+        Route::post('/me/onboarding/mfa/setup', [AuthController::class, 'setupOnboardingMfa'])->middleware('ability:onboarding');
+        Route::post('/me/mfa/verify', [AuthController::class, 'verifyMfaChallenge'])->middleware('ability:mfa-challenge');
 
-        Route::middleware('ability:platform')->group(function (): void {
+        Route::middleware(['ability:platform', 'module.permission'])->group(function (): void {
             Route::get('/me', [AuthController::class, 'me']);
+            Route::get('/me/permissions', [AdminModulePermissionController::class, 'currentUserPermissions']);
             Route::post('/logout', [AuthController::class, 'logout']);
 
             Route::get('/me/support-tickets', [SupportTicketController::class, 'index']);
@@ -69,6 +73,7 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/admin/faqs/{faq}', [FaqController::class, 'show']);
             Route::patch('/admin/faqs/{faq}', [FaqController::class, 'update']);
             Route::get('/admin/support-tickets', [SupportTicketController::class, 'adminIndex']);
+            Route::post('/admin/support-tickets', [SupportTicketController::class, 'adminStore'])->middleware('throttle:10,1');
             Route::get('/admin/support-tickets/{ticket}', [SupportTicketController::class, 'adminShow']);
             Route::post('/admin/support-tickets/{ticket}/responses', [SupportTicketController::class, 'respond']);
 
@@ -81,6 +86,11 @@ Route::prefix('v1')->group(function (): void {
             Route::post('/admin/admins', [AdminAccountController::class, 'createAdmin']);
             Route::post('/admin/coordinators', [AdminAccountController::class, 'createCoordinator']);
             Route::get('/admin/roles', [AdminAccountController::class, 'roles']);
+            Route::get('/admin/modules', [AdminModulePermissionController::class, 'modules']);
+            Route::post('/admin/modules', [AdminModulePermissionController::class, 'createModule']);
+            Route::patch('/admin/modules/{module}', [AdminModulePermissionController::class, 'updateModule']);
+            Route::get('/admin/roles/{role}/module-permissions', [AdminModulePermissionController::class, 'rolePermissions']);
+            Route::put('/admin/roles/{role}/module-permissions', [AdminModulePermissionController::class, 'saveRolePermissions']);
             Route::get('/admin/specialists', [AdminOperationsController::class, 'specialists']);
             Route::get('/admin/routing-rules', [AdminOperationsController::class, 'routingRules']);
             Route::put('/admin/routing-rules', [AdminOperationsController::class, 'saveRoutingRules']);

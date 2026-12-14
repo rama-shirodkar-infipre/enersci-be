@@ -59,6 +59,71 @@ class SupportTicketController extends Controller
         ], 201);
     }
 
+    /** Create a support ticket on behalf of a requester from the operations desk. */
+    public function adminStore(Request $request): JsonResponse
+    {
+        $actorId = (int) $request->user()->id;
+        if (! $this->isSupportStaff($actorId)) {
+            return response()->json(['message' => 'Support staff or admin access is required.'], 403);
+        }
+
+        $validated = $request->validate([
+            'requester_id' => ['required', 'integer', 'exists:users,id'],
+            'category_id' => ['required', 'integer', 'exists:support_categories,id'],
+            'priority_id' => ['required', 'integer', 'exists:support_priorities,id'],
+            'subject' => ['required', 'string', 'min:3', 'max:150'],
+            'description' => ['required', 'string', 'min:5', 'max:4000'],
+            'assigned_to' => ['sometimes', 'nullable', 'integer', 'exists:users,id'],
+        ]);
+        if (! DB::table('users')->where('id', $validated['requester_id'])->where('status', 'active')->exists()) {
+            return response()->json(['message' => 'Choose an active requester account.'], 422);
+        }
+        if (! DB::table('support_categories')->where('id', $validated['category_id'])->where('is_active', true)->exists()
+            || ! DB::table('support_priorities')->where('id', $validated['priority_id'])->where('is_active', true)->exists()) {
+            return response()->json(['message' => 'Choose an active support category and priority.'], 422);
+        }
+        if (! empty($validated['assigned_to']) && ! $this->isSupportStaff((int) $validated['assigned_to'])) {
+            return response()->json(['message' => 'Assign the ticket to an active admin or support staff member.'], 422);
+        }
+
+        $ticketId = DB::transaction(function () use ($validated, $actorId): int {
+            $now = now();
+            $ticketId = DB::table('support_tickets')->insertGetId([
+                'requester_id' => $validated['requester_id'],
+                'category_id' => $validated['category_id'],
+                'priority_id' => $validated['priority_id'],
+                'subject' => trim($validated['subject']),
+                'description' => trim($validated['description']),
+                'assigned_to' => $validated['assigned_to'] ?? null,
+                'state' => 'open',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            $this->recordEvent($ticketId, $actorId, 'created_by_admin', 'Ticket created on behalf of requester.');
+            DB::table('audit_events')->insert([
+                'actor_id' => $actorId,
+                'action' => 'support_ticket.created_by_admin',
+                'resource_type' => 'support_ticket',
+                'resource_id' => (string) $ticketId,
+                'created_at' => $now,
+            ]);
+
+            return $ticketId;
+        });
+
+        app(NotificationService::class)->notify(
+            'support_ticket.created',
+            array_merge([$validated['requester_id']], $this->supportStaffIds()),
+            'support-ticket:'.$ticketId.':created-by-admin',
+            ['ticket_id' => $ticketId],
+        );
+
+        return response()->json([
+            'message' => 'Support ticket created.',
+            'data' => $this->loadTicketData($ticketId, true),
+        ], 201);
+    }
+
     /** List support tickets opened by the signed-in user. */
     public function index(Request $request): JsonResponse
     {
@@ -135,7 +200,7 @@ class SupportTicketController extends Controller
             ->paginate(20)
             ->through(fn (object $ticket): array => $this->ticketData($ticket));
 
-        return response()->json($tickets);
+        return response()->json(array_merge($tickets->toArray(), $this->adminSlaSummary()));
     }
 
     /** Show a ticket and its public replies to support staff or an administrator. */
@@ -226,6 +291,7 @@ class SupportTicketController extends Controller
                 'support_categories.name as category_name',
                 'support_priorities.code as priority_code',
                 'support_priorities.name as priority_name',
+                'support_priorities.sla_minutes as sla_minutes',
                 'requesters.name as requester_name',
                 'assignees.name as assignee_name',
             );
@@ -245,10 +311,13 @@ class SupportTicketController extends Controller
         $data = $this->ticketData($ticket);
         if ($withEvents) {
             $data['events'] = DB::table('support_ticket_events')
-                ->where('ticket_id', $ticketId)
-                ->orderBy('id')
-                ->get(['event_type', 'note', 'created_at'])
+                ->leftJoin('users as event_actors', 'event_actors.id', '=', 'support_ticket_events.actor_id')
+                ->where('support_ticket_events.ticket_id', $ticketId)
+                ->orderBy('support_ticket_events.id')
+                ->get(['support_ticket_events.actor_id', 'event_actors.name as actor_name', 'support_ticket_events.event_type', 'support_ticket_events.note', 'support_ticket_events.created_at'])
                 ->map(fn (object $event): array => [
+                    'actor_id' => $event->actor_id === null ? null : (int) $event->actor_id,
+                    'actor_name' => $event->actor_name,
                     'type' => $event->event_type,
                     'message' => $event->note,
                     'created_at' => $event->created_at,
@@ -274,6 +343,24 @@ class SupportTicketController extends Controller
             ],
             'created_at' => $ticket->created_at,
             'updated_at' => $ticket->updated_at,
+        ];
+    }
+
+    /** Global SLA metrics for active tickets with a configured priority target. */
+    private function adminSlaSummary(): array
+    {
+        $dueAt = 'DATE_ADD(support_tickets.created_at, INTERVAL support_priorities.sla_minutes MINUTE)';
+        $row = DB::table('support_tickets')
+            ->join('support_priorities', 'support_priorities.id', '=', 'support_tickets.priority_id')
+            ->whereIn('support_tickets.state', ['open', 'in_progress', 'waiting_for_user'])
+            ->whereNotNull('support_priorities.sla_minutes')
+            ->selectRaw("COUNT(*) as tracked_count, SUM(CASE WHEN DATE($dueAt) = ? THEN 1 ELSE 0 END) as due_today_count, SUM(CASE WHEN $dueAt >= ? THEN 1 ELSE 0 END) as within_count", [now()->toDateString(), now()->toDateTimeString()])
+            ->first();
+        $tracked = (int) ($row->tracked_count ?? 0);
+
+        return [
+            'due_today_count' => (int) ($row->due_today_count ?? 0),
+            'within_sla_percent' => $tracked > 0 ? round(((int) $row->within_count / $tracked) * 100, 1) : null,
         ];
     }
 

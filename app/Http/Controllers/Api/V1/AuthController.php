@@ -4,10 +4,12 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\TotpService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Str;
 
 class AuthController extends Controller
@@ -78,7 +80,56 @@ class AuthController extends Controller
             ], 401);
         }
 
+        if ($user->mfa_required) {
+            if ($user->mfa_confirmed_at === null || $user->mfa_secret === null) {
+                return response()->json(['message' => 'Authenticator setup is required for this account. Contact an administrator to complete enrollment.'], 403);
+            }
+            $challenge = $user->createToken('mfa-challenge', ['mfa-challenge'], now()->addMinutes(5))->plainTextToken;
+
+            return response()->json(['data' => ['mfa_required' => true, 'challenge_token' => $challenge]]);
+        }
+
         return $this->tokenResponse($user, $validated['device_name'] ?? 'mobile-or-web');
+    }
+
+    public function setupOnboardingMfa(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if ($user->status !== 'pending_verification' || ! $user->mfa_required) {
+            return response()->json(['message' => 'Authenticator setup is only available for invited staff accounts.'], 409);
+        }
+        if ($user->mfa_confirmed_at !== null) {
+            return response()->json(['message' => 'Authenticator setup is already complete.'], 409);
+        }
+        if (! DB::table('user_onboarding_steps')->where('user_id', $user->id)->where('step_key', 'password_changed')->where('status', 'done')->exists()) {
+            return response()->json(['message' => 'Set your password before configuring an authenticator.'], 409);
+        }
+
+        $secret = $user->mfa_secret ? Crypt::decryptString($user->mfa_secret) : app(TotpService::class)->generateSecret();
+        if (! $user->mfa_secret) {
+            $user->forceFill(['mfa_secret' => Crypt::encryptString($secret)])->save();
+        }
+        $issuer = rawurlencode('ENERSCI');
+        $label = rawurlencode($issuer.':'.$user->email);
+
+        return response()->json(['data' => ['secret' => $secret, 'issuer' => 'ENERSCI', 'account' => $user->email, 'otpauth_uri' => "otpauth://totp/{$label}?secret={$secret}&issuer={$issuer}&algorithm=SHA1&digits=6&period=30"]]);
+    }
+
+    public function verifyMfaChallenge(Request $request): JsonResponse
+    {
+        $validated = $request->validate(['code' => ['required', 'digits:6']]);
+        $user = $request->user();
+        if ($user->status !== 'active') {
+            $user->currentAccessToken()?->delete();
+
+            return response()->json(['message' => 'This account is not active. Contact an administrator.'], 403);
+        }
+        if (! $user->mfa_required || ! $user->mfa_confirmed_at || ! $user->mfa_secret || ! app(TotpService::class)->verify(Crypt::decryptString($user->mfa_secret), $validated['code'])) {
+            return response()->json(['message' => 'The authenticator code is invalid.'], 422);
+        }
+        $user->currentAccessToken()?->delete();
+
+        return $this->tokenResponse($user, 'Web');
     }
 
     /** Return the signed-in user's basic profile and assigned roles. */
@@ -116,7 +167,7 @@ class AuthController extends Controller
 
     public function completeOnboardingMfa(Request $request): JsonResponse
     {
-        $request->validate(['enabled' => ['required', 'accepted']]);
+        $validated = $request->validate(['code' => ['required', 'digits:6']]);
         $user = $request->user();
         if ($user->status !== 'pending_verification') {
             return response()->json(['message' => 'MFA onboarding confirmation is only available to invited users.'], 409);
@@ -130,6 +181,12 @@ class AuthController extends Controller
         if (! $passwordStepDone) {
             return response()->json(['message' => 'Set your password before confirming MFA setup.'], 409);
         }
+
+        if (! $user->mfa_secret || ! app(TotpService::class)->verify(Crypt::decryptString($user->mfa_secret), $validated['code'])) {
+            return response()->json(['message' => 'The authenticator code is invalid.'], 422);
+        }
+
+        $user->forceFill(['mfa_confirmed_at' => now()])->save();
 
         DB::table('user_onboarding_steps')->where('user_id', $user->id)->where('step_key', 'mfa_enabled')->update([
             'status' => 'done',
@@ -182,8 +239,36 @@ class AuthController extends Controller
                     'phone' => $user->phone,
                     'current_role' => $roles->first()?->code,
                     'roles' => $roles,
+                    'onboarding_only' => in_array('onboarding', $abilities, true),
+                    'timeline' => $this->onboardingTimeline((int) $user->id, (string) $user->status),
                 ],
             ],
         ], $status);
+    }
+
+    /** @return list<array{step: string, label: string, status: string, completed_at: ?string, details: mixed}> */
+    private function onboardingTimeline(int $userId, string $status): array
+    {
+        $isStaff = DB::table('role_assignments')->join('roles', 'roles.id', '=', 'role_assignments.role_id')
+            ->where('role_assignments.user_id', $userId)->whereNotIn('roles.code', ['patient'])->exists();
+        if (! $isStaff) {
+            return [];
+        }
+        $labels = [
+            'invitation_sent' => 'Admin created user and sent invitation',
+            'password_changed' => 'User set password from email',
+            'mfa_enabled' => 'User enabled MFA',
+            'admin_approved' => 'Admin approved user details',
+            'user_verified' => 'User verified',
+            'platform_access' => 'User can access the platform',
+        ];
+        $rows = DB::table('user_onboarding_steps')->where('user_id', $userId)->get()->keyBy('step_key');
+
+        return collect($labels)->map(function (string $label, string $step) use ($rows, $status): array {
+            $row = $rows->get($step);
+            $done = $row?->status === 'done' || ($step === 'platform_access' && $status === 'active');
+
+            return ['step' => $step, 'label' => $label, 'status' => $done ? 'done' : 'pending', 'completed_at' => $row?->completed_at, 'details' => $row && $row->details ? json_decode($row->details, true) : null];
+        })->values()->all();
     }
 }

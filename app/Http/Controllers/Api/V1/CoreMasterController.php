@@ -678,6 +678,7 @@ class CoreMasterController extends Controller
                 'code' => ['required', 'string', 'max:30', Rule::unique('support_priorities', 'code')],
                 'name' => ['required', 'string', 'min:2', 'max:80'],
                 'sort_order' => ['sometimes', 'integer', 'min:0'],
+                'sla_minutes' => ['nullable', 'integer', 'min:1', 'max:525600'],
             ],
             'notification-categories' => $this->simpleCatalogRules('notification_categories', 50, 100),
             'export-formats' => $this->simpleCatalogRules('export_formats', 20, 60),
@@ -741,6 +742,10 @@ class CoreMasterController extends Controller
 
         if (in_array($resource, ['emergency-urgency-levels', 'support-priorities'], true)) {
             $rules['sort_order'] = ['sometimes', 'integer', 'min:0'];
+        }
+
+        if ($resource === 'support-priorities') {
+            $rules['sla_minutes'] = ['sometimes', 'nullable', 'integer', 'min:1', 'max:525600'];
         }
 
         if ($resource === 'clinical-dispositions') {
@@ -1082,6 +1087,10 @@ class CoreMasterController extends Controller
 
     private function isAdmin(int $userId): bool
     {
+        if (request()->attributes->get('module_permission_authorized') && (int) request()->user()?->id === $userId) {
+            return true;
+        }
+
         return DB::table('role_assignments')
             ->where('user_id', $userId)
             ->where('role_id', 2)
