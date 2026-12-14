@@ -262,6 +262,10 @@ class FaqController extends Controller
 
     private function isAdmin(int $userId): bool
     {
+        if (request()->attributes->get('module_permission_authorized') && (int) request()->user()?->id === $userId) {
+            return true;
+        }
+
         return DB::table('role_assignments')->where('user_id', $userId)->where('role_id', 2)
             ->where(fn (Builder $query) => $query->whereNull('starts_at')->orWhere('starts_at', '<=', now()))
             ->where(fn (Builder $query) => $query->whereNull('ends_at')->orWhere('ends_at', '>', now()))

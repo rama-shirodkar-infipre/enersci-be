@@ -1392,6 +1392,10 @@ class FacilityController extends Controller
 
     private function isAdmin(int $userId): bool
     {
+        if (request()->attributes->get('module_permission_authorized') && (int) request()->user()?->id === $userId) {
+            return true;
+        }
+
         return $this->hasActiveRole($userId, 2);
     }
 

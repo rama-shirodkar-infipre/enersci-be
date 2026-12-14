@@ -674,6 +674,10 @@ class ClinicianOnboardingController extends Controller
 
     private function isAdmin(int $userId): bool
     {
+        if (request()->attributes->get('module_permission_authorized') && (int) request()->user()?->id === $userId) {
+            return true;
+        }
+
         return DB::table('role_assignments')
             ->where('user_id', $userId)
             ->where('role_id', 2)

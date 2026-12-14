@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\ModulePermissionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -73,7 +74,7 @@ class AdminAccountController extends Controller
     /** List the fixed, active roles that administrators may assign to accounts. */
     public function roles(Request $request): JsonResponse
     {
-        if (! $this->isAdmin((int) $request->user()->id)) {
+        if (! app(ModulePermissionService::class)->isAdministrator((int) $request->user()->id)) {
             return response()->json(['message' => 'Admin access is required.'], 403);
         }
 
