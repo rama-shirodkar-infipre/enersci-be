@@ -46,18 +46,21 @@ class AccountPasswordResetNotification extends Notification
         }
 
         $subject = $template?->subject ?? 'Reset your password';
+        $frontendUrl = rtrim((string) config('app.frontend_url'), '/');
+        $setupUrl = $frontendUrl.'/change-password?token='.urlencode($this->token).'&email='.urlencode((string) $notifiable->email);
         $templateBody = $template?->body
-            ?? 'Hello {{ recipient_name }}, use this reset token to choose a new password: {{ reset_token }}. The token expires in 60 minutes.';
+            ?? 'Hello {{ recipient_name }}, use the secure link below to choose your password. The link expires in 60 minutes: {{ reset_link }}';
         $body = strtr($templateBody, [
             '{{ recipient_name }}' => (string) $notifiable->name,
             '{{ reset_token }}' => $this->token,
+            '{{ reset_link }}' => $setupUrl,
         ]);
 
-        if (! str_contains($templateBody, '{{ reset_token }}')) {
-            $body .= "\n\nPassword reset token: ".$this->token;
+        if (! str_contains($templateBody, '{{ reset_link }}') && ! str_contains($templateBody, '{{ reset_token }}')) {
+            $body .= "\n\nSet your password: ".$setupUrl;
         }
 
-        return (new MailMessage)->subject($subject)->line($body);
+        return (new MailMessage)->subject($subject)->line($body)->action('Set your password', $setupUrl);
     }
 
     /**

@@ -55,6 +55,8 @@ Route::prefix('v1')->group(function (): void {
 
     Route::middleware([EnforcePlatformSessionTimeout::class, 'auth:sanctum'])->group(function (): void {
         Route::post('/me/onboarding/mfa', [AuthController::class, 'completeOnboardingMfa'])->middleware('ability:onboarding');
+        Route::post('/me/onboarding/mfa/setup', [AuthController::class, 'setupOnboardingMfa'])->middleware('ability:onboarding');
+        Route::post('/me/mfa/verify', [AuthController::class, 'verifyMfaChallenge'])->middleware('ability:mfa-challenge');
 
         Route::middleware(['ability:platform', 'module.permission'])->group(function (): void {
             Route::get('/me', [AuthController::class, 'me']);

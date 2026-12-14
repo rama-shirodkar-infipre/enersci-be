@@ -19,7 +19,9 @@ class ModulePermissionMiddleware
         }
 
         $userId = (int) $request->user()->id;
-        if ($this->permissions->isAdministrator($userId)) {
+        // Keep access administration reachable to admin roles so they can
+        // correct a permission change that removed their own menu access.
+        if ($this->permissions->isAdministrator($userId) && $this->isPermissionAdministrationPath($path)) {
             $request->attributes->set('module_permission_authorized', true);
 
             return $next($request);
@@ -39,5 +41,11 @@ class ModulePermissionMiddleware
         $request->attributes->set('module_permission_action', $required['action']);
 
         return $next($request);
+    }
+
+    private function isPermissionAdministrationPath(string $path): bool
+    {
+        return in_array($path, ['admin/roles', 'admin/modules', 'admin/permissions'], true)
+            || preg_match('~^admin/(roles/[^/]+/(?:module-)?permissions|modules/[^/]+)$~', $path) === 1;
     }
 }

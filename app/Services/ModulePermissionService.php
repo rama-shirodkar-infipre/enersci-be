@@ -49,15 +49,6 @@ class ModulePermissionService
             $permissions[$module->key] = ['can_view' => false, 'can_add' => false, 'can_edit' => false, 'can_delete' => false];
         }
 
-        if ($this->isAdministrator($userId)) {
-            foreach ($permissions as &$flags) {
-                $flags = ['can_view' => true, 'can_add' => true, 'can_edit' => true, 'can_delete' => true];
-            }
-            unset($flags);
-
-            return $permissions;
-        }
-
         $rows = DB::table('role_assignments')
             ->join('roles', 'roles.id', '=', 'role_assignments.role_id')
             ->join('role_module_permissions', 'role_module_permissions.role_id', '=', 'roles.id')
@@ -81,10 +72,6 @@ class ModulePermissionService
 
     public function allows(int $userId, string $moduleKey, string $action): bool
     {
-        if ($this->isAdministrator($userId)) {
-            return true;
-        }
-
         $flag = 'can_'.$action;
 
         return (bool) ($this->userPermissions($userId)[$moduleKey][$flag] ?? false);
@@ -102,6 +89,18 @@ class ModulePermissionService
             ->exists();
     }
 
+    public function isSuperAdministrator(int $userId): bool
+    {
+        return DB::table('role_assignments')
+            ->join('roles', 'roles.id', '=', 'role_assignments.role_id')
+            ->where('role_assignments.user_id', $userId)
+            ->where('roles.code', 'super_admin')
+            ->where('roles.is_active', true)
+            ->where(fn ($query) => $query->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now()))
+            ->where(fn ($query) => $query->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now()))
+            ->exists();
+    }
+
     /** @return array{module: ?string, action: string} */
     public function permissionForAdminPath(string $path, string $method): array
     {
@@ -109,7 +108,9 @@ class ModulePermissionService
         $root = $segments[0] ?? '';
         $resource = $root === 'admin' ? ($segments[1] ?? '') : ($root === 'me' ? ($segments[1] ?? '') : $root);
         $module = match ($resource) {
-            'users', 'roles', 'permissions', 'modules', 'user-invitations', 'admins', 'coordinators' => 'users',
+            'users', 'user-invitations', 'admins', 'coordinators' => 'users',
+            'modules' => 'module-master',
+            'roles', 'permissions' => 'access-control',
             'audit-events' => 'audit',
             'data-rights-requests' => 'privacy',
             'support-tickets' => 'support',
@@ -158,6 +159,15 @@ class ModulePermissionService
             }
         } elseif ($root === 'me' && $resource === 'consents') {
             $module = 'privacy';
+        }
+
+        // Let newly configured modules protect matching API resources without
+        // requiring another hard-coded switch entry. Unknown resources still deny.
+        if ($module === null && $resource !== '') {
+            $module = DB::table('modules')
+                ->where('is_active', true)
+                ->where(fn ($query) => $query->where('key', $resource)->orWhere('page_key', $resource))
+                ->value('key');
         }
 
         $action = match (strtoupper($method)) {

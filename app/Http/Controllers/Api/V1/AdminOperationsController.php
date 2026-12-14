@@ -338,9 +338,6 @@ class AdminOperationsController extends Controller
             return response()->json(['message' => 'The invitation, password, and MFA steps must be completed before approval.'], 409);
         }
 
-        $this->completeUserTimelineStep($user, 'admin_approved', ['approved_by' => $adminId]);
-        $this->audit($adminId, 'admin.user_approved', 'user', (string) $user, [], $request);
-
         try {
             $record->notify(new StaffAccessApprovedNotification);
         } catch (Throwable $exception) {
@@ -358,9 +355,11 @@ class AdminOperationsController extends Controller
         }
 
         DB::transaction(function () use ($record, $user, $adminId, $request): void {
+            $this->completeUserTimelineStep($user, 'admin_approved', ['approved_by' => $adminId]);
             $record->forceFill(['status' => 'active'])->save();
             $this->completeUserTimelineStep($user, 'user_verified', ['verified_by' => $adminId]);
             $this->completeUserTimelineStep($user, 'platform_access', ['enabled_by' => $adminId]);
+            $this->audit($adminId, 'admin.user_approved', 'user', (string) $user, [], $request);
             $this->audit($adminId, 'admin.user_verified', 'user', (string) $user, [], $request);
             $this->audit($adminId, 'admin.user_access_enabled', 'user', (string) $user, [], $request);
         });

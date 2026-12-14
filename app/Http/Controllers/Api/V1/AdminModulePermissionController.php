@@ -35,7 +35,7 @@ class AdminModulePermissionController extends Controller
             'is_active' => ['sometimes', 'boolean'],
             'page_key' => ['nullable', 'string', 'max:80', 'regex:/^[a-z][a-z0-9_-]*$/'],
             'nav_group' => ['nullable', 'string', 'max:60'],
-            'icon_name' => ['nullable', 'string', 'max:40'],
+            'icon_name' => ['nullable', 'string', 'max:40', Rule::in($this->sidebarIconKeys())],
             'is_navigation' => ['sometimes', 'boolean'],
         ]);
         $data += ['sort_order' => 0, 'is_active' => true, 'is_navigation' => false];
@@ -62,7 +62,7 @@ class AdminModulePermissionController extends Controller
             'is_active' => ['sometimes', 'boolean'],
             'page_key' => ['sometimes', 'nullable', 'string', 'max:80', 'regex:/^[a-z][a-z0-9_-]*$/'],
             'nav_group' => ['sometimes', 'nullable', 'string', 'max:60'],
-            'icon_name' => ['sometimes', 'nullable', 'string', 'max:40'],
+            'icon_name' => ['sometimes', 'nullable', 'string', 'max:40', Rule::in($this->sidebarIconKeys())],
             'is_navigation' => ['sometimes', 'boolean'],
         ]);
         if ($data !== []) {
@@ -169,5 +169,10 @@ class AdminModulePermissionController extends Controller
     private function isAdministrator(int $userId): bool
     {
         return $this->permissions->isAdministrator($userId);
+    }
+
+    private function sidebarIconKeys(): array
+    {
+        return ['grid', 'chart', 'users', 'stethoscope', 'activity', 'video', 'wallet', 'file', 'bell', 'support', 'device', 'settings'];
     }
 }
