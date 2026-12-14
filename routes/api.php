@@ -5,6 +5,8 @@ use App\Http\Controllers\Api\V1\AdminDashboardController;
 use App\Http\Controllers\Api\V1\AdminExportController;
 use App\Http\Controllers\Api\V1\AdminModulePermissionController;
 use App\Http\Controllers\Api\V1\AdminOperationsController;
+use App\Http\Controllers\Api\V1\AdminTranslationController;
+use App\Http\Controllers\Api\V1\AgentApplicationController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\ClinicalReportController;
 use App\Http\Controllers\Api\V1\ClinicianEarningsController;
@@ -14,21 +16,25 @@ use App\Http\Controllers\Api\V1\ConsultationSchedulingController;
 use App\Http\Controllers\Api\V1\ConsultationWorkflowController;
 use App\Http\Controllers\Api\V1\CoreMasterController;
 use App\Http\Controllers\Api\V1\DeviceController;
+use App\Http\Controllers\Api\V1\DriverApplicationController;
 use App\Http\Controllers\Api\V1\EcgRecordingController;
 use App\Http\Controllers\Api\V1\EcgSharingController;
 use App\Http\Controllers\Api\V1\EmergencyController;
 use App\Http\Controllers\Api\V1\FacilityController;
 use App\Http\Controllers\Api\V1\FamilyMemberController;
 use App\Http\Controllers\Api\V1\FaqController;
+use App\Http\Controllers\Api\V1\FieldApplicationController;
 use App\Http\Controllers\Api\V1\MedicalItemController;
 use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\PasswordRecoveryController;
 use App\Http\Controllers\Api\V1\PatientAdministrationController;
 use App\Http\Controllers\Api\V1\PatientProfileController;
 use App\Http\Controllers\Api\V1\PolicyController;
+use App\Http\Controllers\Api\V1\PlatformConfigurationController;
 use App\Http\Controllers\Api\V1\PrivacyDataRightsController;
 use App\Http\Controllers\Api\V1\SubscriptionController;
 use App\Http\Controllers\Api\V1\SupportTicketController;
+use App\Services\EnforcePlatformSessionTimeout;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function (): void {
@@ -43,8 +49,11 @@ Route::prefix('v1')->group(function (): void {
     Route::post('/reset-password', [PasswordRecoveryController::class, 'resetPassword'])->middleware('throttle:5,1');
 
     Route::get('/faqs', [FaqController::class, 'index']);
+    Route::get('/locales', [AdminTranslationController::class, 'locales']);
+    Route::get('/translations', [AdminTranslationController::class, 'catalogue']);
+    Route::get('/translations/{locale}', [AdminTranslationController::class, 'catalogue']);
 
-    Route::middleware('auth:sanctum')->group(function (): void {
+    Route::middleware([EnforcePlatformSessionTimeout::class, 'auth:sanctum'])->group(function (): void {
         Route::post('/me/onboarding/mfa', [AuthController::class, 'completeOnboardingMfa'])->middleware('ability:onboarding');
 
         Route::middleware(['ability:platform', 'module.permission'])->group(function (): void {
@@ -97,6 +106,13 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/admin/audit-events', [AdminOperationsController::class, 'auditEvents']);
             Route::get('/admin/settings', [AdminOperationsController::class, 'settings']);
             Route::post('/admin/settings', [AdminOperationsController::class, 'saveSetting']);
+            Route::get('/admin/platform-configuration', [PlatformConfigurationController::class, 'show']);
+            Route::put('/admin/platform-configuration', [PlatformConfigurationController::class, 'update']);
+            Route::get('/admin/translations/coverage', [AdminTranslationController::class, 'coverage']);
+            Route::get('/admin/translations', [AdminTranslationController::class, 'index']);
+            Route::post('/admin/translations', [AdminTranslationController::class, 'store']);
+            Route::patch('/admin/translations/{entry}', [AdminTranslationController::class, 'updateDraft']);
+            Route::post('/admin/translations/{entry}/publish', [AdminTranslationController::class, 'publish']);
             Route::get('/admin/integrations', [AdminOperationsController::class, 'integrations']);
             Route::post('/admin/integrations', [AdminOperationsController::class, 'saveIntegration']);
             Route::patch('/admin/integrations/{integration}', [AdminOperationsController::class, 'saveIntegration']);
@@ -110,6 +126,8 @@ Route::prefix('v1')->group(function (): void {
             Route::post('/admin/notification-templates/{template}/publish', [NotificationController::class, 'publishTemplate']);
             Route::post('/admin/notification-templates/{template}/test', [NotificationController::class, 'testTemplate']);
             Route::get('/admin/notification-deliveries', [NotificationController::class, 'deliveries']);
+            Route::get('/admin/communications/summary', [NotificationController::class, 'communicationSummary']);
+            Route::post('/admin/communications', [NotificationController::class, 'sendCommunication']);
 
             Route::get('/policies', [PatientAdministrationController::class, 'policies']);
             Route::get('/policies/{key}', [PatientAdministrationController::class, 'showPolicy']);
@@ -144,7 +162,10 @@ Route::prefix('v1')->group(function (): void {
             Route::delete('/me/slot-holds/{slotHold}', [ConsultationSchedulingController::class, 'releaseSlot']);
             Route::post('/consultations/{consultation}/cancel', [ConsultationController::class, 'cancel']);
             Route::get('/admin/consultations', [ConsultationController::class, 'adminRequests']);
-            Route::get('/admin/clinical-reports', [AdminOperationsController::class, 'reports']);
+            Route::get('/admin/clinical-reports', [ClinicalReportController::class, 'adminIndex']);
+            Route::get('/admin/clinical-reports/{report}/history', [ClinicalReportController::class, 'adminHistory']);
+            Route::get('/admin/clinical-reports/{report}/pdf', [ClinicalReportController::class, 'downloadPdf']);
+            Route::get('/admin/clinical-reports/{report}', [ClinicalReportController::class, 'adminShow']);
             Route::get('/clinician/requests', [ConsultationController::class, 'clinicianRequests']);
             Route::get('/clinician/consultations', [ConsultationController::class, 'clinicianConsultations']);
             Route::post('/consultations/{consultation}/accept', [ConsultationController::class, 'accept']);
@@ -254,6 +275,28 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/admin/clinician-applications/{clinician}', [ClinicianOnboardingController::class, 'showAdminApplication']);
             Route::get('/admin/clinician-credentials/{credential}/revisions/{revision}/document', [ClinicianOnboardingController::class, 'downloadRevision']);
             Route::post('/admin/clinician-credentials/{credential}/review', [ClinicianOnboardingController::class, 'reviewCredential']);
+
+            Route::get('/admin/driver-applications/agents', [DriverApplicationController::class, 'agents']);
+            Route::get('/admin/field-applications/export', [FieldApplicationController::class, 'export']);
+            Route::get('/admin/field-applications', [FieldApplicationController::class, 'index']);
+            Route::get('/admin/agent-applications/export', [AgentApplicationController::class, 'export']);
+            Route::get('/admin/agent-applications', [AgentApplicationController::class, 'index']);
+            Route::post('/admin/agent-applications', [AgentApplicationController::class, 'store']);
+            Route::get('/admin/agent-applications/{application}', [AgentApplicationController::class, 'show']);
+            Route::patch('/admin/agent-applications/{application}', [AgentApplicationController::class, 'update']);
+            Route::post('/admin/agent-applications/{application}/documents', [AgentApplicationController::class, 'uploadDocuments']);
+            Route::post('/admin/agent-applications/{application}/submit', [AgentApplicationController::class, 'submit']);
+            Route::post('/admin/agent-applications/{application}/decision', [AgentApplicationController::class, 'decide']);
+            Route::get('/admin/agent-applications/{application}/documents/{document}', [AgentApplicationController::class, 'downloadDocument']);
+            Route::get('/admin/driver-applications/export', [DriverApplicationController::class, 'export']);
+            Route::get('/admin/driver-applications', [DriverApplicationController::class, 'index']);
+            Route::post('/admin/driver-applications', [DriverApplicationController::class, 'store']);
+            Route::get('/admin/driver-applications/{application}', [DriverApplicationController::class, 'show']);
+            Route::patch('/admin/driver-applications/{application}', [DriverApplicationController::class, 'update']);
+            Route::post('/admin/driver-applications/{application}/documents', [DriverApplicationController::class, 'uploadDocuments']);
+            Route::post('/admin/driver-applications/{application}/submit', [DriverApplicationController::class, 'submit']);
+            Route::post('/admin/driver-applications/{application}/decision', [DriverApplicationController::class, 'decide']);
+            Route::get('/admin/driver-applications/{application}/documents/{document}', [DriverApplicationController::class, 'downloadDocument']);
 
             Route::get('/admin/patients', [PatientAdministrationController::class, 'index']);
             Route::post('/admin/patients', [PatientAdministrationController::class, 'store']);

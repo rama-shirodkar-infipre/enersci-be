@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\PlatformConfigurationService;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -100,7 +101,7 @@ class EcgRecordingController extends Controller
     }
 
     /** Create a recording manifest and an upload attempt before sending waveform bytes. */
-    public function store(Request $request): JsonResponse
+    public function store(Request $request, PlatformConfigurationService $configuration): JsonResponse
     {
         $patientId = (int) $request->user()->id;
         if (! $this->isPatient($patientId)) {
@@ -108,6 +109,12 @@ class EcgRecordingController extends Controller
         }
         if (! DB::table('patient_profiles')->where('user_id', $patientId)->exists()) {
             return response()->json(['message' => 'Complete your patient profile before uploading an ECG.'], 409);
+        }
+        if ($configuration->privacyEnabled('require_consent_before_ecg', true) && ! $configuration->hasCurrentEcgConsent($patientId)) {
+            return response()->json([
+                'message' => 'Accept the current ECG data processing policy before uploading an ECG.',
+                'required_policy_type' => 'ecg_data_processing',
+            ], 409);
         }
 
         $validated = $request->validate([
@@ -118,6 +125,7 @@ class EcgRecordingController extends Controller
             'device_offset_minutes' => ['nullable', 'integer', 'between:-840,840'],
             'lead_configuration' => ['required', 'string', 'max:80'],
             'sampling_rate' => ['required', 'integer', 'min:1', 'max:10000'],
+            'speed_mm_s' => ['nullable', 'integer', Rule::in([25, 50])],
             'sample_count' => ['required', 'integer', 'min:1', 'max:100000000'],
             'duration_ms' => ['required', 'integer', 'min:1', 'max:86400000'],
             'units' => ['required', 'string', 'max:40'],
@@ -170,6 +178,7 @@ class EcgRecordingController extends Controller
                 'device_offset_minutes' => $validated['device_offset_minutes'] ?? null,
                 'lead_configuration' => $validated['lead_configuration'],
                 'sampling_rate' => $validated['sampling_rate'],
+                'speed_mm_s' => $validated['speed_mm_s'] ?? null,
                 'sample_count' => $validated['sample_count'],
                 'duration_ms' => $validated['duration_ms'],
                 'units' => $validated['units'],
@@ -729,6 +738,7 @@ class EcgRecordingController extends Controller
                 === (isset($manifest['device_offset_minutes']) ? (int) $manifest['device_offset_minutes'] : null)
             && $record->lead_configuration === $manifest['lead_configuration']
             && (int) $record->sampling_rate === (int) $manifest['sampling_rate']
+            && ($record->speed_mm_s === null ? null : (int) $record->speed_mm_s) === (isset($manifest['speed_mm_s']) ? (int) $manifest['speed_mm_s'] : null)
             && (int) $record->sample_count === (int) $manifest['sample_count']
             && (int) $record->duration_ms === (int) $manifest['duration_ms']
             && $record->units === $manifest['units']
@@ -818,6 +828,7 @@ class EcgRecordingController extends Controller
             'device_offset_minutes' => $recording->device_offset_minutes,
             'lead_configuration' => $recording->lead_configuration,
             'sampling_rate' => (int) $recording->sampling_rate,
+            'speed_mm_s' => $recording->speed_mm_s === null ? null : (int) $recording->speed_mm_s,
             'sample_count' => (int) $recording->sample_count,
             'duration_ms' => (int) $recording->duration_ms,
             'units' => $recording->units,

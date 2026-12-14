@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\PlatformConfigurationService;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -13,7 +14,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 class AdminExportController extends Controller
 {
     /** Generate and download a CSV export for an administrator. */
-    public function store(Request $request): JsonResponse|StreamedResponse
+    public function store(Request $request, PlatformConfigurationService $configuration): JsonResponse|StreamedResponse
     {
         if (! $this->isAdmin((int) $request->user()->id)) {
             return response()->json(['message' => 'Admin access is required.'], 403);
@@ -39,6 +40,7 @@ class AdminExportController extends Controller
 
         $filters = $validated['filters'] ?? [];
         $export = $this->buildExportQuery($validated['resource_type'], $filters);
+        $maskSensitiveData = $configuration->maskExportData();
         $exportId = DB::transaction(function () use ($request, $validated, $filters, $format): int {
             $now = now();
             $exportId = DB::table('export_requests')->insertGetId([
@@ -71,7 +73,7 @@ class AdminExportController extends Controller
             return $exportId;
         });
 
-        return response()->streamDownload(function () use ($export): void {
+        return response()->streamDownload(function () use ($export, $maskSensitiveData): void {
             $output = fopen('php://output', 'wb');
             fwrite($output, "\xEF\xBB\xBF");
             fputcsv($output, $export['headers'], ',', '"', '');
@@ -79,7 +81,11 @@ class AdminExportController extends Controller
             foreach ($export['query']->cursor() as $row) {
                 $values = [];
                 foreach ($export['headers'] as $header) {
-                    $values[] = $this->safeCsvValue($row->{$header} ?? null);
+                    $value = $row->{$header} ?? null;
+                    if ($maskSensitiveData) {
+                        $value = $this->maskSensitiveValue($header, $value);
+                    }
+                    $values[] = $this->safeCsvValue($value);
                 }
                 fputcsv($output, $values, ',', '"', '');
             }
@@ -246,6 +252,29 @@ class AdminExportController extends Controller
         }
 
         return $text;
+    }
+
+    private function maskSensitiveValue(string $field, mixed $value): mixed
+    {
+        if ($value === null || $value === '') {
+            return $value;
+        }
+        if (in_array($field, ['patient_id'], true)) {
+            return '***'.substr((string) $value, -4);
+        }
+        if (in_array($field, ['name', 'patient_name'], true)) {
+            return '[MASKED]';
+        }
+        if (in_array($field, ['email', 'patient_email'], true)) {
+            $parts = explode('@', (string) $value, 2);
+
+            return count($parts) === 2 ? '***@'.$parts[1] : '[MASKED]';
+        }
+        if (in_array($field, ['phone', 'patient_phone'], true)) {
+            return '***'.substr((string) $value, -4);
+        }
+
+        return $value;
     }
 
     private function isAdmin(int $userId): bool

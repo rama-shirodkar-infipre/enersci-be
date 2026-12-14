@@ -9,9 +9,15 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('ecg_recordings', function (Blueprint $table): void {
-            $table->unsignedSmallInteger('heart_rate_bpm')->nullable();
-            $table->unsignedTinyInteger('battery_percent')->nullable();
-            $table->decimal('quality_percent', 5, 2)->nullable();
+            if (! Schema::hasColumn('ecg_recordings', 'heart_rate_bpm')) {
+                $table->unsignedSmallInteger('heart_rate_bpm')->nullable();
+            }
+            if (! Schema::hasColumn('ecg_recordings', 'battery_percent')) {
+                $table->unsignedTinyInteger('battery_percent')->nullable();
+            }
+            if (! Schema::hasColumn('ecg_recordings', 'quality_percent')) {
+                $table->decimal('quality_percent', 5, 2)->nullable();
+            }
         });
     }
 

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\PlatformConfigurationService;
 use App\Services\SpecialistDirectoryService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -13,7 +14,7 @@ use Illuminate\Validation\ValidationException;
 class ConsultationSchedulingController extends Controller
 {
     /** List verified specialists across all service tiers or a selected tier. */
-    public function specialists(Request $request): JsonResponse
+    public function specialists(Request $request, PlatformConfigurationService $configuration): JsonResponse
     {
         $filters = $request->validate([
             'service_tier_id' => ['sometimes', 'integer', 'exists:service_tiers,id'],
@@ -21,8 +22,11 @@ class ConsultationSchedulingController extends Controller
             'search' => ['sometimes', 'string', 'max:120'],
             'page' => ['sometimes', 'integer', 'min:1'],
         ]);
+        $availability = $configuration->current()['data']['service_availability'] ?? [];
+        $disabledRegions = array_keys(array_filter($availability, fn (mixed $enabled): bool => ! (bool) $enabled));
         $query = DB::table('clinician_profiles')->join('users', 'users.id', '=', 'clinician_profiles.user_id')
             ->where('clinician_profiles.verification_status', 'verified')->where('users.status', 'active')
+            ->when($disabledRegions !== [], fn ($builder) => $builder->where(fn ($regionQuery) => $regionQuery->whereNull('clinician_profiles.region_id')->orWhereNotIn('clinician_profiles.region_id', fn ($regions) => $regions->select('id')->from('regions')->whereIn('name', $disabledRegions))))
             ->whereExists(fn ($q) => $q->selectRaw('1')->from('role_assignments')->whereColumn('role_assignments.user_id', 'users.id')->where('role_assignments.role_id', 4)
                 ->where(fn ($active) => $active->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now()))
                 ->where(fn ($active) => $active->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now())))
@@ -45,7 +49,7 @@ class ConsultationSchedulingController extends Controller
     }
 
     /** Show available appointment starts for one verified doctor on one date. */
-    public function slots(Request $request, int $clinician): JsonResponse
+    public function slots(Request $request, int $clinician, PlatformConfigurationService $configuration): JsonResponse
     {
         $filters = $request->validate([
             'service_tier_id' => ['required', 'integer', 'exists:service_tiers,id'],
@@ -65,6 +69,10 @@ class ConsultationSchedulingController extends Controller
         $tier = DB::table('service_tiers')->where('id', $filters['service_tier_id'])->first();
         if (! $tier || ! $tier->consultation_duration_minutes) {
             return response()->json(['message' => 'Set a consultation duration for this service tier first.'], 409);
+        }
+        $regionId = DB::table('clinician_profiles')->where('user_id', $clinician)->value('region_id');
+        if (! $configuration->enabledForRegion($regionId === null ? null : (int) $regionId)) {
+            return response()->json(['message' => 'Consultation service is unavailable in this region.'], 409);
         }
 
         return response()->json([
@@ -90,6 +98,7 @@ class ConsultationSchedulingController extends Controller
             'windows.*.starts_at' => ['required', 'date_format:H:i'],
             'windows.*.ends_at' => ['required', 'date_format:H:i', 'after:windows.*.starts_at'],
             'windows.*.timezone' => ['required', 'timezone'],
+            'windows.*.accepts_immediate' => ['sometimes', 'boolean'],
             'windows.*.max_concurrent_bookings' => ['sometimes', 'integer', 'min:1', 'max:20'],
             'windows.*.effective_from' => ['nullable', 'date_format:Y-m-d'],
             'windows.*.effective_to' => ['nullable', 'date_format:Y-m-d', 'after:windows.*.effective_from'],
@@ -131,7 +140,7 @@ class ConsultationSchedulingController extends Controller
                     'starts_at' => $window['starts_at'].':00',
                     'ends_at' => $window['ends_at'].':00',
                     'timezone' => $window['timezone'],
-                    'accepts_immediate' => false,
+                    'accepts_immediate' => $window['accepts_immediate'] ?? false,
                     'max_concurrent_bookings' => $window['max_concurrent_bookings'] ?? 1,
                     'effective_from' => $window['effective_from'] ?? null,
                     'effective_to' => $window['effective_to'] ?? null,
@@ -145,7 +154,7 @@ class ConsultationSchedulingController extends Controller
     }
 
     /** Hold a currently open slot for ten minutes while the patient submits their request. */
-    public function holdSlot(Request $request): JsonResponse
+    public function holdSlot(Request $request, PlatformConfigurationService $configuration): JsonResponse
     {
         $patientId = (int) $request->user()->id;
         if (! $this->isPatient($patientId)) {
@@ -172,19 +181,24 @@ class ConsultationSchedulingController extends Controller
         $localStart = Carbon::parse($validated['starts_at'])->setTimezone($validated['timezone']);
         $startsAt = $localStart->copy()->utc()->toDateTimeString();
 
-        $hold = DB::transaction(function () use ($validated, $patientId, $subjectPatientId, $localStart, $startsAt): array|JsonResponse {
+        $hold = DB::transaction(function () use ($validated, $patientId, $subjectPatientId, $localStart, $startsAt, $configuration): array|JsonResponse {
             $clinicianId = (int) $validated['clinician_id'];
             DB::table('clinician_profiles')->where('user_id', $clinicianId)->lockForUpdate()->first();
+
+            $regionId = DB::table('clinician_profiles')->where('user_id', $clinicianId)->value('region_id');
+            if (! $configuration->enabledForRegion($regionId === null ? null : (int) $regionId)) {
+                return response()->json(['message' => 'Consultation service is unavailable in this region.'], 409);
+            }
 
             if (! $this->doctorCanTakeTier($clinicianId, (int) $validated['service_tier_id'])) {
                 return response()->json(['message' => 'This doctor is not eligible for the selected service tier.'], 422);
             }
 
             $offeredSlots = $this->availableSlots($clinicianId, (int) $validated['service_tier_id'], $localStart->toDateString());
-            $isOfferedSlot = collect($offeredSlots)->contains(fn (array $slot): bool => $slot['starts_at'] === $localStart->copy()->utc()->toIso8601String()
+            $offeredSlot = collect($offeredSlots)->first(fn (array $slot): bool => $slot['starts_at'] === $localStart->copy()->utc()->toIso8601String()
                 && $slot['timezone'] === $validated['timezone'],
             );
-            if (! $isOfferedSlot || ! $this->slotIsAvailable($clinicianId, (int) $validated['service_tier_id'], $localStart, $validated['timezone'])) {
+            if (! $offeredSlot || ! $this->slotIsAvailable($clinicianId, (int) $validated['service_tier_id'], $localStart, $validated['timezone'])) {
                 return response()->json(['message' => 'That appointment time is no longer available. Refresh the slot list and choose another time.'], 409);
             }
 
@@ -196,6 +210,7 @@ class ConsultationSchedulingController extends Controller
                 'patient_id' => $subjectPatientId,
                 'created_by' => $patientId,
                 'service_tier_id' => $validated['service_tier_id'],
+                'booking_type' => $offeredSlot['booking_type'] ?? 'scheduled',
                 'starts_at' => $startsAt,
                 'ends_at' => $endsAt,
                 'timezone' => $validated['timezone'],
@@ -234,7 +249,7 @@ class ConsultationSchedulingController extends Controller
         return response()->json(['message' => 'Slot hold released.']);
     }
 
-    /** @return list<array{starts_at: string, ends_at: string, timezone: string}> */
+    /** @return list<array{starts_at: string, ends_at: string, timezone: string, booking_type: string}> */
     private function availableSlots(int $clinicianId, int $tierId, string $date): array
     {
         $slots = [];
@@ -260,6 +275,7 @@ class ConsultationSchedulingController extends Controller
                         'starts_at' => $start->copy()->utc()->toIso8601String(),
                         'ends_at' => $start->copy()->addMinutes($duration)->utc()->toIso8601String(),
                         'timezone' => $window->timezone,
+                        'booking_type' => $window->accepts_immediate ? 'immediate' : 'scheduled',
                     ];
                 }
                 $start->addMinutes($duration);
