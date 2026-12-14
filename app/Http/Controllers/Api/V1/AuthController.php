@@ -19,7 +19,7 @@ class AuthController extends Controller
             'name' => ['required', 'string', 'min:2', 'max:120'],
             'email' => ['nullable', 'required_without:phone', 'email', 'max:255', 'unique:users,email'],
             'phone' => ['nullable', 'required_without:email', 'regex:/^\+[1-9]\d{7,14}$/', 'unique:users,phone'],
-            'password' => ['required', 'string', 'min:12', 'confirmed'],
+            'password' => ['required', 'string', 'min:8', 'confirmed'],
             'device_name' => ['nullable', 'string', 'max:120'],
         ]);
 

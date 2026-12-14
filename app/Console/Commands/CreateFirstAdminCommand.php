@@ -37,7 +37,7 @@ class CreateFirstAdminCommand extends Command
 
         $name = trim((string) $this->ask('Admin full name'));
         $email = Str::lower(trim((string) $this->ask('Admin email')));
-        $password = (string) $this->secret('Admin password (at least 12 characters)');
+        $password = (string) $this->secret('Admin password (at least 8 characters)');
         $passwordConfirmation = (string) $this->secret('Confirm admin password');
 
         $validator = Validator::make(
@@ -45,7 +45,7 @@ class CreateFirstAdminCommand extends Command
             [
                 'name' => ['required', 'string', 'min:2', 'max:120'],
                 'email' => ['required', 'email', 'max:255', 'unique:users,email'],
-                'password' => ['required', 'string', 'min:12'],
+                'password' => ['required', 'string', 'min:8'],
             ],
         );
 

@@ -42,7 +42,7 @@ class PasswordRecoveryController extends Controller
         $validated = $request->validate([
             'email' => ['required', 'email', 'max:255'],
             'token' => ['required', 'string'],
-            'password' => ['required', 'string', 'min:12', 'confirmed'],
+            'password' => ['required', 'string', 'min:8', 'confirmed'],
         ]);
         $validated['email'] = Str::lower(trim($validated['email']));
 
