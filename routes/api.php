@@ -29,8 +29,8 @@ use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\PasswordRecoveryController;
 use App\Http\Controllers\Api\V1\PatientAdministrationController;
 use App\Http\Controllers\Api\V1\PatientProfileController;
-use App\Http\Controllers\Api\V1\PolicyController;
 use App\Http\Controllers\Api\V1\PlatformConfigurationController;
+use App\Http\Controllers\Api\V1\PolicyController;
 use App\Http\Controllers\Api\V1\PrivacyDataRightsController;
 use App\Http\Controllers\Api\V1\SubscriptionController;
 use App\Http\Controllers\Api\V1\SupportTicketController;
@@ -85,6 +85,8 @@ Route::prefix('v1')->group(function (): void {
             Route::post('/admin/coordinators', [AdminAccountController::class, 'createCoordinator']);
             Route::get('/admin/roles', [AdminAccountController::class, 'roles']);
             Route::get('/admin/modules', [AdminModulePermissionController::class, 'modules']);
+            Route::post('/admin/modules', [AdminModulePermissionController::class, 'createModule']);
+            Route::patch('/admin/modules/{module}', [AdminModulePermissionController::class, 'updateModule']);
             Route::get('/admin/roles/{role}/module-permissions', [AdminModulePermissionController::class, 'rolePermissions']);
             Route::put('/admin/roles/{role}/module-permissions', [AdminModulePermissionController::class, 'saveRolePermissions']);
             Route::get('/admin/specialists', [AdminOperationsController::class, 'specialists']);

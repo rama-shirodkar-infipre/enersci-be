@@ -19,7 +19,58 @@ class AdminModulePermissionController extends Controller
             return response()->json(['message' => 'Admin access is required.'], 403);
         }
 
-        return response()->json(['data' => $this->permissions->modules()]);
+        return response()->json(['data' => $this->permissions->moduleCatalog()]);
+    }
+
+    public function createModule(Request $request): JsonResponse
+    {
+        if (! $this->isAdministrator((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $data = $request->validate([
+            'key' => ['required', 'string', 'max:80', 'regex:/^[a-z][a-z0-9_-]*$/', 'unique:modules,key'],
+            'display_name' => ['required', 'string', 'max:120'],
+            'parent_key' => ['nullable', 'string', 'max:80', 'exists:modules,key'],
+            'sort_order' => ['nullable', 'integer', 'min:0'],
+            'is_active' => ['sometimes', 'boolean'],
+            'page_key' => ['nullable', 'string', 'max:80', 'regex:/^[a-z][a-z0-9_-]*$/'],
+            'nav_group' => ['nullable', 'string', 'max:60'],
+            'icon_name' => ['nullable', 'string', 'max:40'],
+            'is_navigation' => ['sometimes', 'boolean'],
+        ]);
+        $data += ['sort_order' => 0, 'is_active' => true, 'is_navigation' => false];
+        $data['created_at'] = now();
+        $data['updated_at'] = now();
+        DB::table('modules')->insert($data);
+
+        return response()->json(['message' => 'Module created.', 'data' => DB::table('modules')->where('key', $data['key'])->first()], 201);
+    }
+
+    public function updateModule(Request $request, string $module): JsonResponse
+    {
+        if (! $this->isAdministrator((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        $record = DB::table('modules')->where('key', $module)->first();
+        if (! $record) {
+            return response()->json(['message' => 'Module not found.'], 404);
+        }
+        $data = $request->validate([
+            'display_name' => ['sometimes', 'required', 'string', 'max:120'],
+            'parent_key' => ['sometimes', 'nullable', 'string', 'max:80', Rule::exists('modules', 'key')->whereNot('key', $module)],
+            'sort_order' => ['sometimes', 'integer', 'min:0'],
+            'is_active' => ['sometimes', 'boolean'],
+            'page_key' => ['sometimes', 'nullable', 'string', 'max:80', 'regex:/^[a-z][a-z0-9_-]*$/'],
+            'nav_group' => ['sometimes', 'nullable', 'string', 'max:60'],
+            'icon_name' => ['sometimes', 'nullable', 'string', 'max:40'],
+            'is_navigation' => ['sometimes', 'boolean'],
+        ]);
+        if ($data !== []) {
+            $data['updated_at'] = now();
+            DB::table('modules')->where('key', $module)->update($data);
+        }
+
+        return response()->json(['message' => 'Module updated.', 'data' => DB::table('modules')->where('key', $module)->first()]);
     }
 
     public function rolePermissions(Request $request, int $role): JsonResponse
@@ -111,6 +162,7 @@ class AdminModulePermissionController extends Controller
             'user_id' => $userId,
             'roles' => $roles,
             'permissions' => $this->permissions->userPermissions($userId),
+            'modules' => $this->permissions->modules()->values(),
         ]]);
     }
 

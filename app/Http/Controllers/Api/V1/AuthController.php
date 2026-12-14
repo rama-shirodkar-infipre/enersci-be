@@ -182,8 +182,36 @@ class AuthController extends Controller
                     'phone' => $user->phone,
                     'current_role' => $roles->first()?->code,
                     'roles' => $roles,
+                    'onboarding_only' => in_array('onboarding', $abilities, true),
+                    'timeline' => $this->onboardingTimeline((int) $user->id, (string) $user->status),
                 ],
             ],
         ], $status);
+    }
+
+    /** @return list<array{step: string, label: string, status: string, completed_at: ?string, details: mixed}> */
+    private function onboardingTimeline(int $userId, string $status): array
+    {
+        $isStaff = DB::table('role_assignments')->join('roles', 'roles.id', '=', 'role_assignments.role_id')
+            ->where('role_assignments.user_id', $userId)->whereNotIn('roles.code', ['patient'])->exists();
+        if (! $isStaff) {
+            return [];
+        }
+        $labels = [
+            'invitation_sent' => 'Admin created user and sent invitation',
+            'password_changed' => 'User set password from email',
+            'mfa_enabled' => 'User enabled MFA',
+            'admin_approved' => 'Admin approved user details',
+            'user_verified' => 'User verified',
+            'platform_access' => 'User can access the platform',
+        ];
+        $rows = DB::table('user_onboarding_steps')->where('user_id', $userId)->get()->keyBy('step_key');
+
+        return collect($labels)->map(function (string $label, string $step) use ($rows, $status): array {
+            $row = $rows->get($step);
+            $done = $row?->status === 'done' || ($step === 'platform_access' && $status === 'active');
+
+            return ['step' => $step, 'label' => $label, 'status' => $done ? 'done' : 'pending', 'completed_at' => $row?->completed_at, 'details' => $row && $row->details ? json_decode($row->details, true) : null];
+        })->values()->all();
     }
 }

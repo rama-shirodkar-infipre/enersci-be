@@ -13,6 +13,12 @@ class ModulePermissionService
         return DB::table('modules')->where('is_active', true)->orderBy('sort_order')->orderBy('display_name')->get();
     }
 
+    /** @return Collection<int, object> */
+    public function moduleCatalog(): Collection
+    {
+        return DB::table('modules')->orderBy('sort_order')->orderBy('display_name')->get();
+    }
+
     /** @return array<string, array{can_view: bool, can_add: bool, can_edit: bool, can_delete: bool}> */
     public function rolePermissions(int $roleId): array
     {
