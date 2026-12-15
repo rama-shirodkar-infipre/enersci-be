@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\ModulePermissionService;
 use App\Services\NotificationService;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
@@ -979,7 +980,8 @@ class EmergencyController extends Controller
 
     private function canOperateEmergencies(int $userId): bool
     {
-        return $this->hasActiveRole($userId, 2) || $this->hasActiveRole($userId, 7);
+        return app(ModulePermissionService::class)->isAdministrator($userId)
+            || $this->hasActiveRole($userId, 7);
     }
 
     private function caseSummary(object $case): array
