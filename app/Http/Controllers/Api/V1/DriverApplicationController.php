@@ -302,6 +302,10 @@ class DriverApplicationController extends Controller
 
     private function assertAdmin(Request $request): void
     {
+        if ($request->attributes->get('module_permission_authorized')) {
+            return;
+        }
+
         $adminRoleId = (int) DB::table('roles')->where('code', 'admin')->value('id');
         abort_unless($adminRoleId && DB::table('role_assignments')->where('user_id', $request->user()->id)->where('role_id', $adminRoleId)
             ->where(fn ($query) => $query->whereNull('starts_at')->orWhere('starts_at', '<=', now()))

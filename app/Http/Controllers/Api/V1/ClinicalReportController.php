@@ -820,6 +820,10 @@ class ClinicalReportController extends Controller
 
     private function requireAdmin(Request $request): void
     {
+        if ($request->attributes->get('module_permission_authorized')) {
+            return;
+        }
+
         abort_unless($this->hasActiveRole((int) $request->user()->id, 2), 403, 'Admin access is required.');
     }
 

@@ -389,10 +389,17 @@ class SupportTicketController extends Controller
 
     private function isSupportStaff(int $userId): bool
     {
+        // The module middleware has already checked the user's assigned support
+        // permission for this request. Honor it here instead of requiring a
+        // particular numeric role ID/code as a second, conflicting gate.
+        if (request()->attributes->get('module_permission_authorized') && (int) request()->user()?->id === $userId) {
+            return true;
+        }
+
         return DB::table('role_assignments')
             ->join('roles', 'roles.id', '=', 'role_assignments.role_id')
             ->where('role_assignments.user_id', $userId)
-            ->whereIn('roles.code', ['admin', 'patient_support'])
+            ->whereIn('roles.code', ['admin', 'super_admin', 'patient_support'])
             ->where('roles.is_active', true)
             ->where(fn (Builder $query) => $query->whereNull('role_assignments.starts_at')->orWhere('role_assignments.starts_at', '<=', now()))
             ->where(fn (Builder $query) => $query->whereNull('role_assignments.ends_at')->orWhere('role_assignments.ends_at', '>', now()))
