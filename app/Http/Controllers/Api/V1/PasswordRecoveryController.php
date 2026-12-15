@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rules\Password as PasswordRule;
 use Throwable;
 
 class PasswordRecoveryController extends Controller
@@ -42,7 +43,7 @@ class PasswordRecoveryController extends Controller
         $validated = $request->validate([
             'email' => ['required', 'email', 'max:255'],
             'token' => ['required', 'string'],
-            'password' => ['required', 'string', 'min:12', 'confirmed'],
+            'password' => ['required', 'string', PasswordRule::min(8)->mixedCase()->numbers()->symbols(), 'confirmed'],
         ]);
         $validated['email'] = Str::lower(trim($validated['email']));
 
@@ -85,11 +86,14 @@ class PasswordRecoveryController extends Controller
             $onboardingToken = $user->createToken('staff-onboarding', ['onboarding'])->plainTextToken;
 
             return response()->json([
-                'message' => 'Password set. Use the onboarding token to complete MFA setup while your account is pending approval.',
+                'message' => $user->mfa_required
+                    ? 'Password set. Connect and verify your authenticator before administrator approval.'
+                    : 'Password set. Your account is waiting for administrator approval.',
                 'data' => [
                     'token_type' => 'Bearer',
                     'access_token' => $onboardingToken,
                     'onboarding_only' => true,
+                    'mfa_required' => (bool) $user->mfa_required,
                 ],
             ]);
         }

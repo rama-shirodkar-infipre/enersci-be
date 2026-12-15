@@ -216,7 +216,7 @@ class AdminOperationsController extends Controller
             'role_ids.*' => ['integer', 'distinct', 'exists:roles,id'],
             'scope_type' => ['nullable', 'string', 'max:40'],
             'scope_id' => ['nullable', 'integer'],
-            'mfa_required' => ['sometimes', 'accepted'],
+            'mfa_required' => ['sometimes', 'boolean'],
         ]);
         $assignableRoles = DB::table('roles')->whereIn('id', $values['role_ids'])->where('is_active', true)->whereNotIn('code', ['patient', 'cardiologist'])->count();
         if ($assignableRoles !== count($values['role_ids'])) {
@@ -228,7 +228,7 @@ class AdminOperationsController extends Controller
                 'email' => Str::lower(trim($values['email'])),
                 'password' => Str::random(64),
                 'status' => 'pending_verification',
-                'mfa_required' => true,
+                'mfa_required' => (bool) ($values['mfa_required'] ?? false),
             ]);
             foreach ($values['role_ids'] as $roleId) {
                 DB::table('role_assignments')->insert([
@@ -331,11 +331,16 @@ class AdminOperationsController extends Controller
         $this->initializeUserTimeline($user);
         $ready = DB::table('user_onboarding_steps')
             ->where('user_id', $user)
-            ->whereIn('step_key', ['invitation_sent', 'password_changed', 'mfa_enabled'])
+            ->whereIn('step_key', $record->mfa_required
+                ? ['invitation_sent', 'password_changed', 'mfa_enabled']
+                : ['invitation_sent', 'password_changed'])
             ->where('status', 'done')
             ->count();
-        if ($ready !== 3) {
-            return response()->json(['message' => 'The invitation, password, and MFA steps must be completed before approval.'], 409);
+        $requiredSteps = $record->mfa_required ? 3 : 2;
+        if ($ready !== $requiredSteps) {
+            return response()->json(['message' => $record->mfa_required
+                ? 'The invitation, password, and authenticator setup must be completed before approval.'
+                : 'The invitation and password steps must be completed before approval.'], 409);
         }
 
         try {
@@ -734,12 +739,19 @@ class AdminOperationsController extends Controller
             return;
         }
         $now = now();
+        $requiresMfa = (bool) DB::table('users')->where('id', $userId)->value('mfa_required');
         foreach (['invitation_sent', 'password_changed', 'mfa_enabled', 'admin_approved', 'user_verified', 'platform_access'] as $step) {
             DB::table('user_onboarding_steps')->insertOrIgnore([
                 'user_id' => $userId,
                 'step_key' => $step,
-                'status' => 'pending',
+                'status' => $step === 'mfa_enabled' && ! $requiresMfa ? 'not_required' : 'pending',
                 'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+        if (! $requiresMfa) {
+            DB::table('user_onboarding_steps')->where('user_id', $userId)->where('step_key', 'mfa_enabled')->where('status', 'pending')->update([
+                'status' => 'not_required',
                 'updated_at' => $now,
             ]);
         }

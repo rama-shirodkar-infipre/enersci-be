@@ -268,7 +268,7 @@ class AuthController extends Controller
             $row = $rows->get($step);
             $done = $row?->status === 'done' || ($step === 'platform_access' && $status === 'active');
 
-            return ['step' => $step, 'label' => $label, 'status' => $done ? 'done' : 'pending', 'completed_at' => $row?->completed_at, 'details' => $row && $row->details ? json_decode($row->details, true) : null];
+            return ['step' => $step, 'label' => $label, 'status' => $done ? 'done' : ($row?->status === 'not_required' ? 'not_required' : 'pending'), 'completed_at' => $row?->completed_at, 'details' => $row && $row->details ? json_decode($row->details, true) : null];
         })->values()->all();
     }
 }
