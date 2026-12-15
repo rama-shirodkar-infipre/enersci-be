@@ -34,6 +34,25 @@ class AdminDashboardController extends Controller
             ->pluck('total', 'status');
 
         $analytics = $this->dashboardAnalytics($filters);
+        $todayFilters = $filters;
+        $todayFilters['date_from'] = now()->toDateString();
+        $todayFilters['date_to'] = now()->toDateString();
+        $todayConsultationCounts = $this->consultationQuery($todayFilters)
+            ->select('consultations.state', DB::raw('COUNT(*) as total'))
+            ->groupBy('consultations.state')->pluck('total', 'state');
+        $todayRecordings = $this->recordingQuery($todayFilters);
+        $latestRecording = (clone $todayRecordings)
+            ->leftJoin('users as dashboard_patients', 'dashboard_patients.id', '=', 'ecg_recordings.patient_id')
+            ->orderByDesc('ecg_recordings.recorded_at')->select(
+                'ecg_recordings.id', 'ecg_recordings.recorded_at', 'ecg_recordings.state',
+                'ecg_recordings.signal_quality', 'ecg_recordings.heart_rate_bpm',
+                'dashboard_patients.name as patient_name'
+            )->first();
+        $regionalActivity = $this->consultationQuery($filters)
+            ->join('patient_profiles', 'patient_profiles.user_id', '=', 'consultations.patient_id')
+            ->join('regions', 'regions.id', '=', 'patient_profiles.region_id')
+            ->select('regions.name', DB::raw('COUNT(*) as consultations'))
+            ->groupBy('regions.id', 'regions.name')->orderByDesc('consultations')->limit(5)->get();
 
         return response()->json([
             'data' => [
@@ -55,7 +74,15 @@ class AdminDashboardController extends Controller
                 'consultations' => [
                     'total' => $consultationCounts->sum(),
                     'by_status' => $consultationCounts,
+                    'today_total' => (int) $todayConsultationCounts->sum(),
+                    'live_count' => (int) ($todayConsultationCounts['in_progress'] ?? 0),
+                    'waiting_count' => (int) ($todayConsultationCounts['requested'] ?? 0),
                 ],
+                'today' => [
+                    'ecg_recordings' => (int) (clone $todayRecordings)->count(),
+                    'latest_recording' => $latestRecording ? (array) $latestRecording : null,
+                ],
+                'regional_activity' => $regionalActivity->map(fn (object $row): array => (array) $row)->all(),
                 'emergencies' => [
                     'total' => DB::table('emergency_cases')->count(),
                     'open' => (int) ($emergencyCounts['open'] ?? 0),
@@ -141,6 +168,21 @@ class AdminDashboardController extends Controller
             ->select('clinical_reports.state', DB::raw('COUNT(*) as total'))
             ->groupBy('clinical_reports.state')
             ->pluck('total', 'state');
+        $reportTurnaround = (clone $reportQuery)
+            ->join('clinical_report_versions', function ($join): void {
+                $join->on('clinical_report_versions.report_id', '=', 'clinical_reports.id')
+                    ->on('clinical_report_versions.version_number', '=', 'clinical_reports.current_version');
+            })
+            ->join('consultations as report_consultations', 'report_consultations.id', '=', 'clinical_reports.consultation_id')
+            ->whereNotNull('clinical_report_versions.released_at')
+            ->selectRaw('TIMESTAMPDIFF(MINUTE, report_consultations.requested_at, clinical_report_versions.released_at) as turnaround_minutes')
+            ->pluck('turnaround_minutes')->map(fn ($minutes): int => max(0, (int) $minutes))->sort()->values();
+        $turnaroundCount = $reportTurnaround->count();
+        $medianTurnaround = $turnaroundCount === 0 ? null : (
+            $turnaroundCount % 2 === 1
+                ? $reportTurnaround[(int) floor($turnaroundCount / 2)]
+                : round(($reportTurnaround[(int) ($turnaroundCount / 2) - 1] + $reportTurnaround[(int) ($turnaroundCount / 2)]) / 2, 1)
+        );
 
         $referralQuery = DB::table('referrals')
             ->whereBetween(DB::raw('DATE(referrals.created_at)'), [$filters['date_from'], $filters['date_to']]);
@@ -193,7 +235,7 @@ class AdminDashboardController extends Controller
         return [
             'bookings' => [
                 'total' => (int) $consultationCounts->sum(),
-                'completed' => (int) ($consultationCounts['report_released'] ?? 0),
+                'completed' => (int) $consultationCounts->only(['completed', 'report_due', 'report_released'])->sum(),
                 'by_status' => $consultationCounts,
             ],
             'ecg_activity' => [
@@ -214,6 +256,8 @@ class AdminDashboardController extends Controller
                 'total' => (int) $reportCounts->sum(),
                 'released' => (int) ($reportCounts['released'] ?? 0),
                 'by_status' => $reportCounts,
+                'turnaround_median_minutes' => $medianTurnaround,
+                'turnaround_sample_count' => $turnaroundCount,
             ],
             'financial_outcomes' => [
                 'by_currency_and_entry_type' => $financialOutcomes,
@@ -321,10 +365,14 @@ class AdminDashboardController extends Controller
     /** Create one daily series for consultations and ECG recordings. */
     private function dailyActivity(array $filters): array
     {
-        $consultationsByDay = $this->consultationQuery($filters)
+        $consultationDaily = $this->consultationQuery($filters)
             ->selectRaw('DATE(consultations.requested_at) as activity_date, COUNT(*) as total')
             ->groupBy('activity_date')
             ->pluck('total', 'activity_date');
+        $completedByDay = $this->consultationQuery($filters)
+            ->whereIn('consultations.state', ['completed', 'report_due', 'report_released'])
+            ->selectRaw('DATE(consultations.requested_at) as activity_date, COUNT(*) as total')
+            ->groupBy('activity_date')->pluck('total', 'activity_date');
         $recordingsByDay = $this->recordingQuery($filters)
             ->selectRaw('DATE(ecg_recordings.recorded_at) as activity_date, COUNT(*) as total')
             ->groupBy('activity_date')
@@ -337,7 +385,8 @@ class AdminDashboardController extends Controller
             $day = $date->toDateString();
             $daily[] = [
                 'date' => $day,
-                'consultations' => (int) ($consultationsByDay[$day] ?? 0),
+                'consultations' => (int) ($consultationDaily[$day] ?? 0),
+                'completed_consultations' => (int) ($completedByDay[$day] ?? 0),
                 'ecg_recordings' => (int) ($recordingsByDay[$day] ?? 0),
             ];
             $date->addDay();
