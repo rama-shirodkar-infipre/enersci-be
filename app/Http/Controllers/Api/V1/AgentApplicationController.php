@@ -71,7 +71,7 @@ class AgentApplicationController extends Controller
         $this->assertAdmin($request);
         $v = $request->validate([
             'name' => ['required', 'string', 'min:2', 'max:120'], 'email' => ['required', 'email', 'max:255', 'unique:users,email'],
-            'phone' => ['required', 'string', 'max:25'], 'password' => ['required', 'string', 'min:12', 'confirmed'],
+            'phone' => ['required', 'string', 'max:25'], 'password' => ['required', 'string', 'min:8', 'confirmed'],
             'region_id' => ['required', 'integer', 'exists:regions,id'], 'operating_area' => ['required', 'string', 'max:180'],
             'address' => ['required', 'string', 'max:2000'], 'declaration_accepted' => ['sometimes', 'boolean'],
             'submit' => ['sometimes', 'boolean'], 'documents' => ['sometimes', 'array'],

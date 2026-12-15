@@ -189,7 +189,7 @@ class AdminOperationsController extends Controller
         if (! $this->isAdmin($adminId)) {
             return response()->json(['message' => 'Admin access is required.'], 403);
         }
-        $v = $request->validate(['name' => ['required', 'string', 'min:2', 'max:120'], 'email' => ['nullable', 'required_without:phone', 'email', 'max:255', 'unique:users,email'], 'phone' => ['nullable', 'required_without:email', 'string', 'max:25', 'unique:users,phone'], 'password' => ['required', 'string', 'min:12', 'confirmed'], 'role_ids' => ['required', 'array', 'min:1'], 'role_ids.*' => ['integer', 'distinct', 'exists:roles,id'], 'scope_type' => ['nullable', 'string', 'max:40'], 'scope_id' => ['nullable', 'integer'], 'mfa_required' => ['sometimes', 'boolean']]);
+        $v = $request->validate(['name' => ['required', 'string', 'min:2', 'max:120'], 'email' => ['nullable', 'required_without:phone', 'email', 'max:255', 'unique:users,email'], 'phone' => ['nullable', 'required_without:email', 'string', 'max:25', 'unique:users,phone'], 'password' => ['required', 'string', 'min:8', 'confirmed'], 'role_ids' => ['required', 'array', 'min:1'], 'role_ids.*' => ['integer', 'distinct', 'exists:roles,id'], 'scope_type' => ['nullable', 'string', 'max:40'], 'scope_id' => ['nullable', 'integer'], 'mfa_required' => ['sometimes', 'boolean']]);
         $user = DB::transaction(function () use ($v, $adminId, $request): User {
             $user = User::query()->create(['name' => $v['name'], 'email' => $v['email'] ?? null, 'phone' => $v['phone'] ?? null, 'password' => $v['password'], 'status' => 'active', 'mfa_required' => $v['mfa_required'] ?? false]);
             foreach ($v['role_ids'] as $roleId) {
