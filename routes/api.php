@@ -95,6 +95,8 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/admin/routing-rules', [AdminOperationsController::class, 'routingRules']);
             Route::put('/admin/routing-rules', [AdminOperationsController::class, 'saveRoutingRules']);
             Route::get('/admin/clinicians', [AdminOperationsController::class, 'clinicians']);
+            Route::get('/admin/clinicians/{clinician}/assignment-options', [AdminOperationsController::class, 'clinicianAssignmentOptions']);
+            Route::put('/admin/clinicians/{clinician}/assignments', [AdminOperationsController::class, 'updateClinicianAssignments']);
             Route::get('/admin/clinicians/{clinician}', [AdminOperationsController::class, 'clinician']);
             Route::get('/admin/users', [AdminOperationsController::class, 'users']);
             Route::post('/admin/users', [AdminOperationsController::class, 'storeUser']);
