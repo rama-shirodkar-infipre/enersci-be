@@ -224,14 +224,15 @@ Route::prefix('v1')->group(function (): void {
 
             Route::get('/me/devices', [DeviceController::class, 'myDevices']);
             Route::get('/me/ecg-recordings', [EcgRecordingController::class, 'index']);
-            Route::get('/me/ecg-recordings/family/{patient}', [EcgRecordingController::class, 'familyIndex']);
+            Route::get('/me/ecg-recordings/family/{patient}', [EcgRecordingController::class, 'index'])->whereNumber('patient');
+            Route::post('/me/ecg-recordings/family/{patient}', [EcgRecordingController::class, 'store'])
+                ->whereNumber('patient')->middleware('throttle:10,1');
             Route::get('/me/shared-ecg-recordings', [EcgRecordingController::class, 'sharedWithMe']);
             Route::get('/me/ecg-share-grants', [EcgSharingController::class, 'index']);
             Route::post('/me/ecg-recordings/{recording}/shares', [EcgSharingController::class, 'store']);
             Route::post('/me/ecg-share-grants/{grant}/revoke', [EcgSharingController::class, 'revoke']);
             Route::get('/me/ecg-share-grants/{grant}/access-history', [EcgSharingController::class, 'accessHistory']);
             Route::post('/me/ecg-recordings', [EcgRecordingController::class, 'store'])->middleware('throttle:10,1');
-            Route::post('/me/ecg-recordings/family/{patient}', [EcgRecordingController::class, 'familyStore'])->middleware('throttle:10,1');
             Route::post('/me/ecg-recordings/{recording}/complete', [EcgRecordingController::class, 'complete'])->middleware('throttle:10,1');
             Route::get('/me/ecg-recordings/{recording}', [EcgRecordingController::class, 'show']);
             Route::get('/me/ecg-recordings/{recording}/waveform', [EcgRecordingController::class, 'download']);

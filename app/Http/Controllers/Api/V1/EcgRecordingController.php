@@ -17,35 +17,21 @@ use Throwable;
 
 class EcgRecordingController extends Controller
 {
-    /** List the signed-in patient's ECG recordings. */
-    public function index(Request $request): JsonResponse
+    /** List own recordings or recordings the signed-in patient uploaded for a linked patient. */
+    public function index(Request $request, ?int $patient = null): JsonResponse
     {
-        $patientId = (int) $request->user()->id;
-        if (! $this->isPatient($patientId)) {
+        $actorId = (int) $request->user()->id;
+        $patientId = $patient ?? $actorId;
+        if (! $this->isPatient($actorId)) {
             return response()->json(['message' => 'This account does not have the Patient role.'], 403);
         }
-
-        return $this->paginatedRecordingsForPatient($patientId);
-    }
-
-    /** List available/existing ECG recordings for an active linked family member. */
-    public function familyIndex(Request $request, int $patient): JsonResponse
-    {
-        $guardianId = (int) $request->user()->id;
-        if (! $this->isPatient($guardianId)) {
-            return response()->json(['message' => 'This account does not have the Patient role.'], 403);
-        }
-        if (! $this->hasActiveFamilyLink($guardianId, $patient)) {
-            return response()->json(['message' => 'You can only view ECG recordings for yourself or an active linked family member.'], 403);
+        if ($patientId !== $actorId && ! $this->canUploadForFamily($actorId, $patientId)) {
+            return response()->json(['message' => 'Linked patient not found.'], 404);
         }
 
-        return $this->paginatedRecordingsForPatient($patient);
-    }
-
-    private function paginatedRecordingsForPatient(int $patientId): JsonResponse
-    {
         $recordings = $this->recordingQuery()
             ->where('ecg_recordings.patient_id', $patientId)
+            ->when($patientId !== $actorId, fn ($query) => $query->where('ecg_recordings.uploaded_by', $actorId))
             ->orderByDesc('ecg_recordings.recorded_at')
             ->orderByDesc('ecg_recordings.id')
             ->paginate(20);
@@ -67,8 +53,7 @@ class EcgRecordingController extends Controller
             return response()->json(['message' => 'ECG recording not found.'], 404);
         }
 
-        $isOwner = ((int) $record->patient_id === $userId || $this->hasActiveFamilyLink($userId, (int) $record->patient_id))
-            && $this->isPatient($userId);
+        $isOwner = (int) $record->patient_id === $userId && $this->isPatient($userId);
         $isAdmin = $this->isAdmin($userId);
         $isAssignedClinician = $this->isAssignedConsultationDoctor($recording, $userId);
         $shareGrant = $this->activeShareGrant($recording, $userId);
@@ -121,52 +106,29 @@ class EcgRecordingController extends Controller
     }
 
     /** Create a recording manifest and an upload attempt before sending waveform bytes. */
-    public function store(Request $request, PlatformConfigurationService $configuration): JsonResponse
+    public function store(Request $request, PlatformConfigurationService $configuration, ?int $patient = null): JsonResponse
     {
-        $patientId = (int) $request->user()->id;
-        if (! $this->isPatient($patientId)) {
+        $actorId = (int) $request->user()->id;
+        $patientId = $patient ?? $actorId;
+        $isFamilyUpload = $patientId !== $actorId;
+        if (! $this->isPatient($actorId)) {
             return response()->json(['message' => 'This account does not have the Patient role.'], 403);
+        }
+        if ($isFamilyUpload && ! $this->canUploadForFamily($actorId, $patientId)) {
+            return response()->json(['message' => 'Linked patient not found.'], 404);
         }
         if (! DB::table('patient_profiles')->where('user_id', $patientId)->exists()) {
             return response()->json(['message' => 'Complete your patient profile before uploading an ECG.'], 409);
         }
         if ($configuration->privacyEnabled('require_consent_before_ecg', true) && ! $configuration->hasCurrentEcgConsent($patientId)) {
+            if ($isFamilyUpload) {
+                return $this->familyConsentRequired();
+            }
             return response()->json([
                 'message' => 'Accept the current ECG data processing policy before uploading an ECG.',
                 'required_policy_type' => 'ecg_data_processing',
             ], 409);
         }
-
-        return $this->storeManifestForPatient($request, $patientId, $patientId);
-    }
-
-    /** Create a recording manifest for an active linked family member. */
-    public function familyStore(Request $request, PlatformConfigurationService $configuration, int $patient): JsonResponse
-    {
-        $guardianId = (int) $request->user()->id;
-        if (! $this->isPatient($guardianId)) {
-            return response()->json(['message' => 'This account does not have the Patient role.'], 403);
-        }
-        if (! $this->hasActiveFamilyLink($guardianId, $patient)) {
-            return response()->json(['message' => 'You can only upload ECG recordings for yourself or an active linked family member.'], 403);
-        }
-        if (! DB::table('patient_profiles')->where('user_id', $patient)->exists()) {
-            return response()->json(['message' => 'Complete the family member patient profile before uploading an ECG.'], 409);
-        }
-        if ($configuration->privacyEnabled('require_consent_before_ecg', true)
-            && ! $configuration->hasCurrentEcgConsent($patient)
-            && ! $configuration->hasCurrentEcgConsent($guardianId)) {
-            return response()->json([
-                'message' => 'Accept the current ECG data processing policy before uploading an ECG.',
-                'required_policy_type' => 'ecg_data_processing',
-            ], 409);
-        }
-
-        return $this->storeManifestForPatient($request, $guardianId, $patient);
-    }
-
-    private function storeManifestForPatient(Request $request, int $actorId, int $patientId): JsonResponse
-    {
 
         $validated = $request->validate([
             'recording_uuid' => ['required', 'uuid'],
@@ -190,6 +152,10 @@ class EcgRecordingController extends Controller
             'quality_percent' => ['nullable', 'numeric', 'between:0,100'],
         ]);
 
+        if ($isFamilyUpload && $validated['capture_source'] === 'device') {
+            return response()->json(['message' => 'Import a file to add an ECG for a family member.'], 422);
+        }
+
         $recordedAt = Carbon::parse($validated['recorded_at'])->utc();
         $manifestError = $this->validateDeviceManifest($validated, $patientId, $recordedAt);
         if ($manifestError instanceof JsonResponse) {
@@ -208,21 +174,23 @@ class EcgRecordingController extends Controller
         $recordingUuid = strtolower($validated['recording_uuid']);
         $existing = DB::table('ecg_recordings')->where('recording_uuid', $recordingUuid)->first();
         if ($existing) {
-            if ((int) $existing->patient_id !== $patientId) {
+            if ((int) $existing->patient_id !== $patientId
+                || ($isFamilyUpload && (int) $existing->uploaded_by !== $actorId)) {
                 return response()->json(['message' => 'This recording ID is not available.'], 409);
             }
             if (! $this->manifestMatches($existing, $validated, $recordedAt, $patientId)) {
                 return response()->json(['message' => 'This recording ID was already used for a different recording.'], 409);
             }
 
-            return response()->json(['data' => $this->recordingData($this->recordingQuery()->where('ecg_recordings.id', $existing->id)->first(), true)]);
+            return response()->json(['data' => $this->recordingData($this->recordingQuery()->where('ecg_recordings.id', $existing->id)->first(), ! $isFamilyUpload)]);
         }
 
-        $recordingId = DB::transaction(function () use ($validated, $actorId, $patientId, $recordedAt, $recordingUuid): int {
+        $recordingId = DB::transaction(function () use ($validated, $actorId, $patientId, $isFamilyUpload, $recordedAt, $recordingUuid): int {
             $now = now();
             $recordingId = DB::table('ecg_recordings')->insertGetId([
                 'recording_uuid' => $recordingUuid,
                 'patient_id' => $patientId,
+                'uploaded_by' => $isFamilyUpload ? $actorId : null,
                 'device_id' => $validated['device_id'] ?? null,
                 'device_profile_id' => $validated['device_profile_id'] ?? null,
                 'recorded_at' => $recordedAt,
@@ -269,7 +237,7 @@ class EcgRecordingController extends Controller
     }
 
     /** Upload and validate waveform bytes, or retry a failed upload using the same recording ID. */
-    public function complete(Request $request, int $recording): JsonResponse
+    public function complete(Request $request, int $recording, PlatformConfigurationService $configuration): JsonResponse
     {
         $actorId = (int) $request->user()->id;
         if (! $this->isPatient($actorId)) {
@@ -282,19 +250,25 @@ class EcgRecordingController extends Controller
         $file = $validated['waveform'];
         $actualChecksum = strtolower(hash_file('sha256', $file->getRealPath()));
         $storedPath = null;
-        $authorized = false;
+        $authorizedPatientId = null;
 
         try {
-            $result = DB::transaction(function () use ($recording, $actorId, $file, $actualChecksum, &$storedPath, &$authorized): array|JsonResponse {
+            $result = DB::transaction(function () use ($recording, $actorId, $configuration, $file, $actualChecksum, &$storedPath, &$authorizedPatientId): array|JsonResponse {
                 $record = DB::table('ecg_recordings')
                     ->where('id', $recording)
+                    ->where(fn ($query) => $query->where('patient_id', $actorId)->orWhere('uploaded_by', $actorId))
                     ->lockForUpdate()
                     ->first();
-                if (! $record || ((int) $record->patient_id !== $actorId && ! $this->hasActiveFamilyLink($actorId, (int) $record->patient_id))) {
+                if (! $record) {
                     return response()->json(['message' => 'ECG recording not found.'], 404);
                 }
-                $authorized = true;
-                $subjectPatientId = (int) $record->patient_id;
+                $patientId = (int) $record->patient_id;
+                if ($patientId !== $actorId && ! $this->canUploadForFamily($actorId, $patientId)) {
+                    return response()->json(['message' => 'ECG recording not found.'], 404);
+                }
+                if ($record->uploaded_by !== null && $configuration->privacyEnabled('require_consent_before_ecg', true) && ! $configuration->hasCurrentEcgConsent($patientId)) {
+                    return $this->familyConsentRequired();
+                }
 
                 if (! $this->fileExtensionMatchesFormat($file->getClientOriginalExtension(), $record->file_format)) {
                     return response()->json(['message' => 'The waveform file extension does not match its declared format.'], 422);
@@ -317,6 +291,7 @@ class EcgRecordingController extends Controller
                 if (! in_array($record->state, ['uploading', 'failed'], true)) {
                     return response()->json(['message' => 'This recording cannot accept an upload in its current state.'], 409);
                 }
+                $authorizedPatientId = $patientId;
 
                 $attempt = DB::table('ecg_upload_attempts')
                     ->where('recording_id', $recording)
@@ -353,7 +328,7 @@ class EcgRecordingController extends Controller
                     ], 422);
                 }
 
-                $storedPath = $file->store('ecg-recordings/'.$subjectPatientId, 'local');
+                $storedPath = $file->store('ecg-recordings/'.$patientId, 'local');
                 if (! $storedPath) {
                     $this->failUpload($recording, $attemptId, 'storage_failed');
 
@@ -362,7 +337,7 @@ class EcgRecordingController extends Controller
 
                 $now = now();
                 $uploadId = DB::table('uploads')->insertGetId([
-                    'owner_id' => $subjectPatientId,
+                    'owner_id' => $patientId,
                     'purpose' => 'ecg_waveform',
                     'disk' => 'local',
                     'path' => $storedPath,
@@ -403,8 +378,8 @@ class EcgRecordingController extends Controller
                 Storage::disk('local')->delete($storedPath);
             }
 
-            if ($authorized) {
-                DB::table('ecg_recordings')->where('id', $recording)->update([
+            if ($authorizedPatientId !== null) {
+                DB::table('ecg_recordings')->where('id', $recording)->where('patient_id', $authorizedPatientId)->whereIn('state', ['uploading', 'failed'])->update([
                     'state' => 'failed',
                     'updated_at' => now(),
                 ]);
@@ -424,7 +399,28 @@ class EcgRecordingController extends Controller
 
         $record = $this->recordingQuery()->where('ecg_recordings.id', $recording)->first();
 
-        return response()->json(['data' => $this->recordingData($record, true)]);
+        return response()->json(['data' => $this->recordingData($record, (int) $record->patient_id === $actorId)]);
+    }
+
+    private function canUploadForFamily(int $actorId, int $patientId): bool
+    {
+        return DB::table('patient_relationships')
+            ->join('users', 'users.id', '=', 'patient_relationships.related_patient_id')
+            ->join('relationship_types', 'relationship_types.id', '=', 'patient_relationships.relationship_type_id')
+            ->where('patient_relationships.patient_id', $actorId)
+            ->where('patient_relationships.related_patient_id', $patientId)
+            ->where('patient_relationships.is_active', true)
+            ->where('relationship_types.is_active', true)
+            ->where('users.status', 'active')
+            ->exists()
+            && $this->isPatient($patientId);
+    }
+
+    private function familyConsentRequired(): JsonResponse
+    {
+        return response()->json([
+            'message' => 'The selected family member must accept the current ECG data processing policy in their own account before an ECG can be uploaded for them.',
+        ], 409);
     }
 
     /** List recordings for an administrator to monitor upload and quality states. */
@@ -558,8 +554,7 @@ class EcgRecordingController extends Controller
             return response()->json(['message' => 'ECG waveform not found.'], 404);
         }
 
-        $isOwner = ((int) $record->patient_id === $userId || $this->hasActiveFamilyLink($userId, (int) $record->patient_id))
-            && $this->isPatient($userId);
+        $isOwner = (int) $record->patient_id === $userId && $this->isPatient($userId);
         $isAdmin = $this->isAdmin($userId);
         $isAssignedClinician = $this->isAssignedConsultationDoctor($recording, $userId);
         $shareGrant = $this->activeShareGrant($recording, $userId);
@@ -615,8 +610,7 @@ class EcgRecordingController extends Controller
             return response()->json(['message' => 'ECG waveform not found.'], 404);
         }
 
-        $isOwner = ((int) $record->patient_id === $userId || $this->hasActiveFamilyLink($userId, (int) $record->patient_id))
-            && $this->isPatient($userId);
+        $isOwner = (int) $record->patient_id === $userId && $this->isPatient($userId);
         $isAdmin = $this->isAdmin($userId);
         $isAssignedClinician = $this->isAssignedConsultationDoctor($recording, $userId);
         $shareGrant = $this->activeShareGrant($recording, $userId);
@@ -858,6 +852,7 @@ class EcgRecordingController extends Controller
             'id' => (int) $recording->id,
             'recording_uuid' => $recording->recording_uuid,
             'patient_id' => (int) $recording->patient_id,
+            'uploaded_by_family' => $recording->uploaded_by !== null,
             'heart_rate_bpm' => $recording->heart_rate_bpm === null ? null : (int) $recording->heart_rate_bpm,
             'battery_percent' => $recording->battery_percent === null ? null : (int) $recording->battery_percent,
             'quality_percent' => $recording->quality_percent === null ? null : (float) $recording->quality_percent,
@@ -961,21 +956,6 @@ class EcgRecordingController extends Controller
                 ->where('consultation_ecg_recordings.recording_id', $recordingId)
                 ->where('consultations.clinician_id', $clinicianId)
                 ->exists();
-    }
-
-    private function hasActiveFamilyLink(int $guardianId, int $memberId): bool
-    {
-        if ($guardianId === $memberId) {
-            return false;
-        }
-
-        return DB::table('patient_relationships')
-            ->where('patient_id', $guardianId)
-            ->where('related_patient_id', $memberId)
-            ->where('is_active', true)
-            ->exists()
-            && DB::table('users')->where('id', $memberId)->where('status', 'active')->exists()
-            && $this->isPatient($memberId);
     }
 
     private function isPatient(int $userId): bool
