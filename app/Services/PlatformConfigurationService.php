@@ -48,7 +48,7 @@ class PlatformConfigurationService
             'consultation_rules' => [
                 'immediate_fee' => 'TZS 75,000',
                 'scheduled_fee' => 'TZS 50,000',
-                'assignment_timeout' => '3 minutes',
+                'assignment_timeout' => '1440 minutes',
                 'report_target' => '30 minutes',
             ],
             'service_availability' => [],

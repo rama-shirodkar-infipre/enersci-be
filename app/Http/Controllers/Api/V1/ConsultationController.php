@@ -667,8 +667,15 @@ class ConsultationController extends Controller
                 ->whereNull('ended_at')
                 ->lockForUpdate()
                 ->first();
-            $timeoutMinutes = $configuration->ruleMinutes('assignment_timeout', 3);
-            if ($assignment && $now->greaterThanOrEqualTo(\Illuminate\Support\Carbon::parse($assignment->assigned_at)->addMinutes($timeoutMinutes))) {
+            $timeoutMinutes = $configuration->ruleMinutes('assignment_timeout', 1440);
+            $assignmentDeadline = $assignment === null
+                ? null
+                : ($record->booking_type === 'scheduled' && $record->starts_at !== null
+                    // Scheduled bookings stay acceptable up to the scheduled start time (stored in UTC),
+                    // even if an admin-saved assignment_timeout rule is only a few minutes.
+                    ? \Illuminate\Support\Carbon::parse($record->starts_at, 'UTC')
+                    : \Illuminate\Support\Carbon::parse($assignment->assigned_at)->addMinutes($timeoutMinutes));
+            if ($assignmentDeadline !== null && $now->greaterThanOrEqualTo($assignmentDeadline)) {
                 $nextVersion = (int) $record->version + 1;
                 DB::table('consultation_assignments')->where('id', $assignment->id)->update([
                     'state' => 'timed_out',
