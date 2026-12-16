@@ -66,6 +66,7 @@ class FamilyEcgRecordingTest extends TestCase
         $completeResponse->assertStatus(200)
             ->assertJsonPath('data.id', $recordingId)
             ->assertJsonPath('data.patient_id', $this->familyMember->id)
+            ->assertJsonPath('data.uploaded_by_family', true)
             ->assertJsonPath('data.state', 'available');
 
         $listResponse = $this->getJson('/api/v1/me/ecg-recordings/family/'.$this->familyMember->id);
@@ -88,7 +89,7 @@ class FamilyEcgRecordingTest extends TestCase
         Sanctum::actingAs($this->unrelatedPatient, ['platform']);
 
         $this->getJson('/api/v1/me/ecg-recordings/family/'.$this->familyMember->id)
-            ->assertStatus(403);
+            ->assertStatus(404);
 
         $this->postJson('/api/v1/me/ecg-recordings/family/'.$this->familyMember->id, [
             'recording_uuid' => (string) Str::uuid(),
@@ -101,7 +102,7 @@ class FamilyEcgRecordingTest extends TestCase
             'checksum' => str_repeat('a', 64),
             'file_format' => 'csv',
             'capture_source' => 'mobile',
-        ])->assertStatus(403);
+        ])->assertStatus(404);
     }
 
     private function createTestSchema(): void
@@ -162,6 +163,12 @@ class FamilyEcgRecordingTest extends TestCase
             $table->string('identity_status')->default('unverified');
             $table->integer('profile_version')->default(1);
             $table->timestamps();
+        });
+        Schema::create('relationship_types', function (Blueprint $table): void {
+            $table->id();
+            $table->string('code');
+            $table->string('name');
+            $table->boolean('is_active')->default(true);
         });
         Schema::create('patient_relationships', function (Blueprint $table): void {
             $table->id();
@@ -248,6 +255,7 @@ class FamilyEcgRecordingTest extends TestCase
             $table->id();
             $table->string('recording_uuid')->unique();
             $table->unsignedBigInteger('patient_id');
+            $table->unsignedBigInteger('uploaded_by')->nullable();
             $table->unsignedBigInteger('device_id')->nullable();
             $table->unsignedBigInteger('device_profile_id')->nullable();
             $table->timestamp('recorded_at');
@@ -401,6 +409,13 @@ class FamilyEcgRecordingTest extends TestCase
             ]);
         }
 
+        DB::table('relationship_types')->insert([
+            'id' => 1,
+            'code' => 'family',
+            'name' => 'Family Member',
+            'is_active' => true,
+        ]);
+
         DB::table('patient_relationships')->insert([
             'patient_id' => $this->guardian->id,
             'related_patient_id' => $this->familyMember->id,
@@ -435,14 +450,16 @@ class FamilyEcgRecordingTest extends TestCase
             'created_at' => now(),
             'updated_at' => now(),
         ]);
-        DB::table('consents')->insert([
-            'user_id' => $this->guardian->id,
-            'policy_id' => $policyId,
-            'channel' => 'mobile',
-            'method' => 'checkbox',
-            'accepted_at' => now()->subMinute(),
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        foreach ([$this->guardian, $this->familyMember] as $consentedUser) {
+            DB::table('consents')->insert([
+                'user_id' => $consentedUser->id,
+                'policy_id' => $policyId,
+                'channel' => 'mobile',
+                'method' => 'checkbox',
+                'accepted_at' => now()->subMinute(),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
     }
 }
