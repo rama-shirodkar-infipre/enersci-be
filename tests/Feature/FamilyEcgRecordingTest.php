@@ -450,16 +450,15 @@ class FamilyEcgRecordingTest extends TestCase
             'created_at' => now(),
             'updated_at' => now(),
         ]);
-        foreach ([$this->guardian, $this->familyMember] as $consentedUser) {
-            DB::table('consents')->insert([
-                'user_id' => $consentedUser->id,
-                'policy_id' => $policyId,
-                'channel' => 'mobile',
-                'method' => 'checkbox',
-                'accepted_at' => now()->subMinute(),
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-        }
+        // Only guardian has accepted ECG consent — family member has never signed in.
+        DB::table('consents')->insert([
+            'user_id' => $this->guardian->id,
+            'policy_id' => $policyId,
+            'channel' => 'mobile',
+            'method' => 'checkbox',
+            'accepted_at' => now()->subMinute(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
     }
 }

@@ -120,14 +120,8 @@ class EcgRecordingController extends Controller
         if (! DB::table('patient_profiles')->where('user_id', $patientId)->exists()) {
             return response()->json(['message' => 'Complete your patient profile before uploading an ECG.'], 409);
         }
-        if ($configuration->privacyEnabled('require_consent_before_ecg', true) && ! $configuration->hasCurrentEcgConsent($patientId)) {
-            if ($isFamilyUpload) {
-                return $this->familyConsentRequired();
-            }
-            return response()->json([
-                'message' => 'Accept the current ECG data processing policy before uploading an ECG.',
-                'required_policy_type' => 'ecg_data_processing',
-            ], 409);
+        if (! $this->hasUploadConsent($configuration, $actorId, $patientId, $isFamilyUpload)) {
+            return $this->ecgConsentRequiredResponse();
         }
 
         $validated = $request->validate([
@@ -266,8 +260,9 @@ class EcgRecordingController extends Controller
                 if ($patientId !== $actorId && ! $this->canUploadForFamily($actorId, $patientId)) {
                     return response()->json(['message' => 'ECG recording not found.'], 404);
                 }
-                if ($record->uploaded_by !== null && $configuration->privacyEnabled('require_consent_before_ecg', true) && ! $configuration->hasCurrentEcgConsent($patientId)) {
-                    return $this->familyConsentRequired();
+                if ($record->uploaded_by !== null
+                    && ! $this->hasUploadConsent($configuration, $actorId, $patientId, true)) {
+                    return $this->ecgConsentRequiredResponse();
                 }
 
                 if (! $this->fileExtensionMatchesFormat($file->getClientOriginalExtension(), $record->file_format)) {
@@ -416,10 +411,30 @@ class EcgRecordingController extends Controller
             && $this->isPatient($patientId);
     }
 
-    private function familyConsentRequired(): JsonResponse
+    private function hasUploadConsent(
+        PlatformConfigurationService $configuration,
+        int $actorId,
+        int $patientId,
+        bool $isFamilyUpload,
+    ): bool {
+        if (! $configuration->privacyEnabled('require_consent_before_ecg', true)) {
+            return true;
+        }
+
+        if ($configuration->hasCurrentEcgConsent($patientId)) {
+            return true;
+        }
+
+        // Family members added by a guardian may not have login credentials yet,
+        // so the linked guardian's active consent satisfies family uploads.
+        return $isFamilyUpload && $configuration->hasCurrentEcgConsent($actorId);
+    }
+
+    private function ecgConsentRequiredResponse(): JsonResponse
     {
         return response()->json([
-            'message' => 'The selected family member must accept the current ECG data processing policy in their own account before an ECG can be uploaded for them.',
+            'message' => 'Accept the current ECG data processing policy before uploading an ECG.',
+            'required_policy_type' => 'ecg_data_processing',
         ], 409);
     }
 
