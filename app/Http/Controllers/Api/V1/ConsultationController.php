@@ -160,15 +160,23 @@ class ConsultationController extends Controller
             }
 
             if ($recordingIds !== []) {
+                if ($subjectPatientId !== (int) $user->id
+                    && $configuration->privacyEnabled('require_consent_before_ecg', true)
+                    && ! $configuration->hasCurrentEcgConsent($subjectPatientId)) {
+                    return response()->json([
+                        'message' => 'The selected family member must accept the current ECG data processing policy before you can attach ECG records for them.',
+                    ], 409);
+                }
                 $availableRecordingCount = DB::table('ecg_recordings')
                     ->where('patient_id', $subjectPatientId)
+                    ->when($subjectPatientId !== (int) $user->id, fn ($query) => $query->where('uploaded_by', $user->id))
                     ->whereIn('id', $recordingIds)
                     ->where('state', 'available')
                     ->count();
 
                 if ($availableRecordingCount !== count($recordingIds)) {
                     return response()->json([
-                        'message' => 'Choose only available ECG recordings belonging to your account.',
+                        'message' => 'Choose only available ECG recordings you can attach for the selected patient.',
                         'errors' => ['ecg_recording_ids' => ['One or more recordings are unavailable.']],
                     ], 422);
                 }

@@ -54,6 +54,7 @@ class ConsultationSchedulingController extends Controller
         $filters = $request->validate([
             'service_tier_id' => ['required', 'integer', 'exists:service_tiers,id'],
             'date' => ['required', 'date_format:Y-m-d', 'after_or_equal:today'],
+            'date_in_ist' => ['sometimes', 'boolean'],
         ]);
 
         $specialties = DB::table('service_tier_specialties')
@@ -75,8 +76,24 @@ class ConsultationSchedulingController extends Controller
             return response()->json(['message' => 'Consultation service is unavailable in this region.'], 409);
         }
 
+        $tierId = (int) $filters['service_tier_id'];
+        $date = $filters['date'];
+        if ($request->boolean('date_in_ist')) {
+            $dayStart = Carbon::parse($date, 'Asia/Kolkata')->startOfDay();
+            $dayEnd = $dayStart->copy()->addDay();
+            $slots = [];
+            // A clinician-local day can overlap either side of the requested IST date.
+            for ($offset = -1; $offset <= 1; $offset++) {
+                $localDate = $dayStart->copy()->addDays($offset)->toDateString();
+                $slots = array_merge($slots, $this->availableSlots($clinician, $tierId, $localDate, $dayStart, $dayEnd));
+            }
+            usort($slots, fn (array $a, array $b): int => $a['starts_at'] <=> $b['starts_at']);
+        } else {
+            $slots = $this->availableSlots($clinician, $tierId, $date);
+        }
+
         return response()->json([
-            'data' => $this->availableSlots($clinician, (int) $filters['service_tier_id'], $filters['date']),
+            'data' => $slots,
             'consultation_duration_minutes' => (int) $tier->consultation_duration_minutes,
         ]);
     }
@@ -250,8 +267,13 @@ class ConsultationSchedulingController extends Controller
     }
 
     /** @return list<array{starts_at: string, ends_at: string, timezone: string, booking_type: string}> */
-    private function availableSlots(int $clinicianId, int $tierId, string $date): array
-    {
+    private function availableSlots(
+        int $clinicianId,
+        int $tierId,
+        string $date,
+        ?Carbon $dayStart = null,
+        ?Carbon $dayEnd = null,
+    ): array {
         $slots = [];
         $duration = (int) DB::table('service_tiers')->where('id', $tierId)->value('consultation_duration_minutes');
         if ($duration < 1) {
@@ -269,7 +291,9 @@ class ConsultationSchedulingController extends Controller
             $start = Carbon::parse($date.' '.$window->starts_at, $window->timezone);
             $windowEnd = Carbon::parse($date.' '.$window->ends_at, $window->timezone);
             while ($start->copy()->addMinutes($duration)->lessThanOrEqualTo($windowEnd)) {
-                if ($start->copy()->utc()->greaterThan(now())
+                if (($dayStart === null || $start->greaterThanOrEqualTo($dayStart))
+                    && ($dayEnd === null || $start->lessThan($dayEnd))
+                    && $start->greaterThan(now())
                     && $this->slotIsAvailable($clinicianId, $tierId, $start, $window->timezone, (int) $window->max_concurrent_bookings)) {
                     $slots[] = [
                         'starts_at' => $start->copy()->utc()->toIso8601String(),
