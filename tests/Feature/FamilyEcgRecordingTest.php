@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Services\PlatformConfigurationService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
@@ -103,6 +104,17 @@ class FamilyEcgRecordingTest extends TestCase
             'file_format' => 'csv',
             'capture_source' => 'mobile',
         ])->assertStatus(404);
+    }
+
+    public function test_family_upload_and_attach_consent_uses_guardians_policy(): void
+    {
+        $configuration = app(PlatformConfigurationService::class);
+
+        // Guardian consented, family member did not: guardian can act for family member.
+        $this->assertTrue($configuration->hasEcgUploadConsent($this->guardian->id, $this->familyMember->id));
+        $this->assertTrue($configuration->hasEcgUploadConsent($this->guardian->id, $this->guardian->id));
+        // Unrelated/unconsented actor cannot upload for family member even if member consented.
+        $this->assertFalse($configuration->hasEcgUploadConsent($this->unrelatedPatient->id, $this->familyMember->id));
     }
 
     private function createTestSchema(): void

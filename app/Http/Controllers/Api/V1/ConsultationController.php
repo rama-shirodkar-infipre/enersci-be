@@ -160,11 +160,10 @@ class ConsultationController extends Controller
             }
 
             if ($recordingIds !== []) {
-                if ($subjectPatientId !== (int) $user->id
-                    && $configuration->privacyEnabled('require_consent_before_ecg', true)
-                    && ! $configuration->hasCurrentEcgConsent($subjectPatientId)) {
+                if (! $configuration->hasEcgUploadConsent((int) $user->id, $subjectPatientId)) {
                     return response()->json([
-                        'message' => 'The selected family member must accept the current ECG data processing policy before you can attach ECG records for them.',
+                        'message' => 'Accept the current ECG data processing policy before attaching ECG records.',
+                        'required_policy_type' => 'ecg_data_processing',
                     ], 409);
                 }
                 $availableRecordingCount = DB::table('ecg_recordings')

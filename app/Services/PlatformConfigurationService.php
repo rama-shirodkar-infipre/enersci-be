@@ -157,6 +157,18 @@ class PlatformConfigurationService
             ->exists();
     }
 
+    public function hasEcgUploadConsent(int $actorId, int $subjectPatientId): bool
+    {
+        if (! $this->privacyEnabled('require_consent_before_ecg', true)) {
+            return true;
+        }
+
+        // When a guardian uploads or attaches ECGs for a family member, check the guardian's active consent.
+        $consenterId = $actorId !== $subjectPatientId ? $actorId : $subjectPatientId;
+
+        return $this->hasCurrentEcgConsent($consenterId);
+    }
+
     public function maskExportData(): bool
     {
         return $this->privacyEnabled('mask_data_in_exports', true);

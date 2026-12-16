@@ -120,7 +120,7 @@ class EcgRecordingController extends Controller
         if (! DB::table('patient_profiles')->where('user_id', $patientId)->exists()) {
             return response()->json(['message' => 'Complete your patient profile before uploading an ECG.'], 409);
         }
-        if (! $this->hasUploadConsent($configuration, $actorId, $patientId, $isFamilyUpload)) {
+        if (! $configuration->hasEcgUploadConsent($actorId, $patientId)) {
             return $this->ecgConsentRequiredResponse();
         }
 
@@ -261,7 +261,7 @@ class EcgRecordingController extends Controller
                     return response()->json(['message' => 'ECG recording not found.'], 404);
                 }
                 if ($record->uploaded_by !== null
-                    && ! $this->hasUploadConsent($configuration, $actorId, $patientId, true)) {
+                    && ! $configuration->hasEcgUploadConsent($actorId, $patientId)) {
                     return $this->ecgConsentRequiredResponse();
                 }
 
@@ -409,25 +409,6 @@ class EcgRecordingController extends Controller
             ->where('users.status', 'active')
             ->exists()
             && $this->isPatient($patientId);
-    }
-
-    private function hasUploadConsent(
-        PlatformConfigurationService $configuration,
-        int $actorId,
-        int $patientId,
-        bool $isFamilyUpload,
-    ): bool {
-        if (! $configuration->privacyEnabled('require_consent_before_ecg', true)) {
-            return true;
-        }
-
-        if ($configuration->hasCurrentEcgConsent($patientId)) {
-            return true;
-        }
-
-        // Family members added by a guardian may not have login credentials yet,
-        // so the linked guardian's active consent satisfies family uploads.
-        return $isFamilyUpload && $configuration->hasCurrentEcgConsent($actorId);
     }
 
     private function ecgConsentRequiredResponse(): JsonResponse

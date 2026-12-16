@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\LiveKitTokenService;
 use App\Services\PlatformConfigurationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -430,14 +431,168 @@ class ConsultationWorkflowController extends Controller
             'version' => ['required', 'integer', 'min:1'],
         ]);
 
-        $result = DB::transaction(function () use ($consultation, $validated, $clinicianId): array|JsonResponse {
+        return $this->completeActiveVideoSession($consultation, $clinicianId, (int) $validated['version']);
+    }
+
+    /** Create or join a LiveKit video consultation room and mint a short-lived participant token. */
+    public function joinVideoSession(Request $request, int $consultation, LiveKitTokenService $liveKit): JsonResponse
+    {
+        if (! $liveKit->isConfigured()) {
+            return response()->json([
+                'message' => 'LiveKit video is not configured on this server yet.',
+                'livekit_configured' => false,
+            ], 503);
+        }
+
+        $validated = $request->validate([
+            'version' => ['sometimes', 'integer', 'min:1'],
+        ]);
+        $user = $request->user();
+        $userId = (int) $user->id;
+        $participantName = trim((string) ($user->name ?? 'Participant')) ?: 'Participant';
+        $identity = 'user-'.$userId;
+
+        $result = DB::transaction(function () use ($consultation, $validated, $userId, $participantName, $identity, $liveKit): array|JsonResponse {
+            $record = DB::table('consultations')->where('id', $consultation)->lockForUpdate()->first();
+
+            if (! $record || ! $this->isConsultationParticipant($record, $userId)) {
+                return response()->json(['message' => 'Consultation not found.'], 404);
+            }
+
+            if (! in_array($record->state, ['confirmed', 'in_progress'], true)) {
+                return response()->json(['message' => 'A confirmed or in-progress consultation is required to join the video session.'], 409);
+            }
+
+            $now = now();
+            $roomName = $liveKit->roomNameForConsultation((int) $record->id);
+            $session = DB::table('consultation_sessions')
+                ->where('consultation_id', $record->id)
+                ->where('state', 'active')
+                ->whereNull('ends_at')
+                ->orderByDesc('id')
+                ->lockForUpdate()
+                ->first();
+
+            if ($record->state === 'confirmed') {
+                if (isset($validated['version']) && (int) $record->version !== (int) $validated['version']) {
+                    return $this->versionConflict((int) $record->version);
+                }
+
+                if (! $session) {
+                    $sessionId = DB::table('consultation_sessions')->insertGetId([
+                        'consultation_id' => $record->id,
+                        'provider' => 'livekit',
+                        'provider_room_ref' => $roomName,
+                        'state' => 'active',
+                        'starts_at' => $now,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+                    $session = DB::table('consultation_sessions')->where('id', $sessionId)->first();
+                } else {
+                    $roomName = $session->provider_room_ref ?: $roomName;
+                    DB::table('consultation_sessions')->where('id', $session->id)->update([
+                        'provider' => 'livekit',
+                        'provider_room_ref' => $roomName,
+                        'updated_at' => $now,
+                    ]);
+                    $session = DB::table('consultation_sessions')->where('id', $session->id)->first();
+                }
+
+                $nextVersion = (int) $record->version + 1;
+                DB::table('consultations')->where('id', $record->id)->update([
+                    'state' => 'in_progress',
+                    'version' => $nextVersion,
+                    'updated_at' => $now,
+                ]);
+                $this->recordTransition(
+                    (int) $record->id,
+                    'consultation.started',
+                    $record->state,
+                    'in_progress',
+                    $userId,
+                    null,
+                    $nextVersion,
+                );
+                $record = DB::table('consultations')->where('id', $record->id)->first();
+            } else {
+                if (! $session) {
+                    $sessionId = DB::table('consultation_sessions')->insertGetId([
+                        'consultation_id' => $record->id,
+                        'provider' => 'livekit',
+                        'provider_room_ref' => $roomName,
+                        'state' => 'active',
+                        'starts_at' => $now,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+                    $session = DB::table('consultation_sessions')->where('id', $sessionId)->first();
+                } else {
+                    $roomName = $session->provider_room_ref ?: $roomName;
+                    if ($session->provider !== 'livekit' || $session->provider_room_ref !== $roomName) {
+                        DB::table('consultation_sessions')->where('id', $session->id)->update([
+                            'provider' => 'livekit',
+                            'provider_room_ref' => $roomName,
+                            'updated_at' => $now,
+                        ]);
+                        $session = DB::table('consultation_sessions')->where('id', $session->id)->first();
+                    }
+                }
+            }
+
+            $this->recordSessionEvent((int) $session->id, $userId, 'joined', 'connected');
+
+            $token = $liveKit->createParticipantToken($roomName, $identity, $participantName);
+
+            return [
+                'provider' => 'livekit',
+                'url' => $liveKit->websocketUrl(),
+                'token' => $token,
+                'room_name' => $roomName,
+                'participant_identity' => $identity,
+                'participant_name' => $participantName,
+                'consultation' => $record,
+                'session' => $session,
+            ];
+        });
+
+        if ($result instanceof JsonResponse) {
+            return $result;
+        }
+
+        return response()->json(['data' => $result]);
+    }
+
+    /** End an active LiveKit video consultation and create a draft clinical report. */
+    public function endLiveVideoSession(Request $request, int $consultation): JsonResponse
+    {
+        $clinicianId = (int) $request->user()->id;
+
+        if (! $this->isClinician($clinicianId) || ! $this->hasVerifiedClinicianProfile($clinicianId)) {
+            return response()->json(['message' => 'A verified cardiologist account is required to end the session.'], 403);
+        }
+
+        $validated = $request->validate([
+            'version' => ['sometimes', 'integer', 'min:1'],
+        ]);
+
+        return $this->completeActiveVideoSession(
+            $consultation,
+            $clinicianId,
+            isset($validated['version']) ? (int) $validated['version'] : null,
+        );
+    }
+
+    private function completeActiveVideoSession(int $consultation, int $clinicianId, ?int $expectedVersion): JsonResponse
+    {
+        $result = DB::transaction(function () use ($consultation, $expectedVersion, $clinicianId): array|JsonResponse {
             $record = DB::table('consultations')->where('id', $consultation)->lockForUpdate()->first();
 
             if (! $record || (int) $record->clinician_id !== $clinicianId) {
                 return response()->json(['message' => 'Consultation not found.'], 404);
             }
 
-            if ((int) $record->version !== (int) $validated['version']) {
+            if ($expectedVersion !== null && (int) $record->version !== $expectedVersion) {
                 return $this->versionConflict((int) $record->version);
             }
 
@@ -466,12 +621,14 @@ class ConsultationWorkflowController extends Controller
 
             $this->recordSessionEvent((int) $session->id, $clinicianId, 'ended', 'disconnected');
 
-            DB::table('clinical_reports')->insert([
-                'consultation_id' => $record->id,
-                'state' => 'draft',
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
+            if (! DB::table('clinical_reports')->where('consultation_id', $record->id)->exists()) {
+                DB::table('clinical_reports')->insert([
+                    'consultation_id' => $record->id,
+                    'state' => 'draft',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
 
             $nextVersion = (int) $record->version + 1;
             DB::table('consultations')->where('id', $record->id)->update([
