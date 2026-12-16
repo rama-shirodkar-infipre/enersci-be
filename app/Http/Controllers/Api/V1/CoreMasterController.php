@@ -53,6 +53,9 @@ class CoreMasterController extends Controller
         }
 
         $this->validateActiveParent($resource, $validated);
+        if ($resource === 'service-tiers') {
+            $this->validateActiveSpecialties($validated['specialty_ids']);
+        }
 
         if ($resource === 'regions') {
             $validated['region_type'] = 'region';
@@ -157,6 +160,9 @@ class CoreMasterController extends Controller
 
         $specialtyIds = $resource === 'service-tiers' ? ($validated['specialty_ids'] ?? null) : null;
         unset($validated['specialty_ids']);
+        if ($specialtyIds !== null) {
+            $this->validateActiveSpecialties($specialtyIds);
+        }
         $validated['updated_at'] = now();
 
         DB::transaction(function () use ($config, $resource, $id, $validated, $request, $specialtyIds): void {
@@ -1128,6 +1134,14 @@ class CoreMasterController extends Controller
                 'service_tier_id' => $serviceTierId,
                 'specialty_id' => $specialtyId,
             ]);
+        }
+    }
+
+    /** @param list<int> $specialtyIds */
+    private function validateActiveSpecialties(array $specialtyIds): void
+    {
+        if (DB::table('specialties')->whereIn('id', $specialtyIds)->where('is_active', true)->count() !== count($specialtyIds)) {
+            abort(422, 'Select only active specialties for this service tier.');
         }
     }
 

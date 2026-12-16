@@ -17,10 +17,10 @@ class ConsultationDemoSeeder extends Seeder
         }
 
         $now = now();
-        $password = 'Admin@123';
+        $password = 'DemoPassword123!';
 
         $admin = User::updateOrCreate(
-            ['email' => 'admin@gmail.com'],
+            ['email' => 'demo.admin@example.test'],
             [
                 'name' => 'Demo Admin',
                 'phone' => null,
@@ -49,9 +49,9 @@ class ConsultationDemoSeeder extends Seeder
             ],
         );
 
-        $this->assignRole((int) $admin->id, 2, $now);
-        $this->assignRole((int) $patient->id, 3, $now);
-        $this->assignRole((int) $clinician->id, 4, $now);
+        $this->assignRole((int) $admin->id, (int) DB::table('roles')->where('code', 'admin')->value('id'), $now);
+        $this->assignRole((int) $patient->id, (int) DB::table('roles')->where('code', 'patient')->value('id'), $now);
+        $this->assignRole((int) $clinician->id, (int) DB::table('roles')->where('code', 'cardiologist')->value('id'), $now);
 
         DB::table('patient_profiles')->updateOrInsert(
             ['user_id' => $patient->id],

@@ -56,6 +56,8 @@ class EmergencyFacilityDemoSeeder extends Seeder
             }
         }
 
+        DB::table('emergency_trigger_types')->where('code', 'konkani')->delete();
+
         foreach ([
             ['code' => 'low', 'name' => 'Low', 'sort_order' => 1],
             ['code' => 'medium', 'name' => 'Medium', 'sort_order' => 2],

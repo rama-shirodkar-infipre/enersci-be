@@ -134,6 +134,105 @@ class AdminOperationsController extends Controller
         return response()->json(['data' => $profile]);
     }
 
+    /** Return editable catalogs through the clinician module permission boundary. */
+    public function clinicianAssignmentOptions(Request $request, int $clinician): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+        if (! DB::table('clinician_profiles')->where('user_id', $clinician)->exists()) {
+            return response()->json(['message' => 'Clinician profile not found.'], 404);
+        }
+
+        return response()->json(['data' => [
+            'service_tiers' => DB::table('service_tiers')->where('is_enabled', true)->orderBy('id')->get(['id', 'code', 'name']),
+            'specialties' => DB::table('specialties')->where('is_active', true)->orderBy('sort_order')->orderBy('name')->get(['id', 'code', 'name']),
+        ]]);
+    }
+
+    /** Update a cardiologist's operational service tiers and specialties. */
+    public function updateClinicianAssignments(Request $request, int $clinician): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+
+        $validated = $request->validate([
+            'service_tier_ids' => ['required', 'array'],
+            'service_tier_ids.*' => ['integer', 'distinct', 'exists:service_tiers,id'],
+            'specialty_ids' => ['required', 'array', 'min:1'],
+            'specialty_ids.*' => ['integer', 'distinct', 'exists:specialties,id'],
+        ]);
+
+        $profile = DB::table('clinician_profiles')->where('user_id', $clinician)->first();
+        if (! $profile) {
+            return response()->json(['message' => 'Clinician profile not found.'], 404);
+        }
+
+        $tierIds = array_map('intval', $validated['service_tier_ids']);
+        $specialtyIds = array_map('intval', $validated['specialty_ids']);
+        if ($tierIds !== [] && DB::table('service_tiers')->whereIn('id', $tierIds)->where('is_enabled', true)->count() !== count($tierIds)) {
+            return response()->json(['message' => 'Select only enabled service tiers.'], 422);
+        }
+        if (DB::table('specialties')->whereIn('id', $specialtyIds)->where('is_active', true)->count() !== count($specialtyIds)) {
+            return response()->json(['message' => 'Select only active specialties.'], 422);
+        }
+
+        foreach ($tierIds as $tierId) {
+            $compatible = DB::table('service_tier_specialties')
+                ->where('service_tier_id', $tierId)
+                ->whereIn('specialty_id', $specialtyIds)
+                ->exists();
+            if (! $compatible) {
+                return response()->json([
+                    'message' => 'Each assigned service tier must match at least one specialty assigned to this cardiologist.',
+                    'errors' => ['service_tier_ids' => ['Check the tier specialties in Service Tier Master and the cardiologist specialties.']],
+                ], 422);
+            }
+        }
+
+        DB::transaction(function () use ($request, $clinician, $tierIds, $specialtyIds): void {
+            DB::table('clinician_specialties')->where('clinician_id', $clinician)->delete();
+            foreach ($specialtyIds as $specialtyId) {
+                DB::table('clinician_specialties')->insert([
+                    'clinician_id' => $clinician,
+                    'specialty_id' => $specialtyId,
+                ]);
+            }
+
+            DB::table('clinician_service_tiers')->where('clinician_id', $clinician)->delete();
+            foreach ($tierIds as $tierId) {
+                DB::table('clinician_service_tiers')->insert([
+                    'clinician_id' => $clinician,
+                    'service_tier_id' => $tierId,
+                    'eligible_from' => null,
+                    'eligible_to' => null,
+                    'is_active' => true,
+                ]);
+            }
+
+            $this->audit((int) $request->user()->id, 'clinician.assignments.updated', 'clinician_profile', (string) $clinician, [
+                'service_tier_ids' => $tierIds,
+                'specialty_ids' => $specialtyIds,
+            ], $request);
+        });
+
+        $updated = DB::table('clinician_profiles')
+            ->join('users', 'users.id', '=', 'clinician_profiles.user_id')
+            ->leftJoin('regions', 'regions.id', '=', 'clinician_profiles.region_id')
+            ->where('clinician_profiles.user_id', $clinician)
+            ->first([
+                'users.id', 'users.name', 'users.email', 'users.phone', 'users.status as account_status',
+                'clinician_profiles.public_name', 'clinician_profiles.professional_title', 'clinician_profiles.biography',
+                'clinician_profiles.region_id', 'regions.name as region_name', 'clinician_profiles.verification_status',
+            ]);
+
+        return response()->json([
+            'message' => 'Cardiologist assignments updated.',
+            'data' => app(SpecialistDirectoryService::class)->present($updated),
+        ]);
+    }
+
     public function reports(Request $request): JsonResponse
     {
         if (! $this->isAdmin((int) $request->user()->id)) {
