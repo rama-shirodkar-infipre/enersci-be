@@ -160,15 +160,22 @@ class ConsultationController extends Controller
             }
 
             if ($recordingIds !== []) {
+                if (! $configuration->hasEcgUploadConsent((int) $user->id, $subjectPatientId)) {
+                    return response()->json([
+                        'message' => 'Accept the current ECG data processing policy before attaching ECG records.',
+                        'required_policy_type' => 'ecg_data_processing',
+                    ], 409);
+                }
                 $availableRecordingCount = DB::table('ecg_recordings')
                     ->where('patient_id', $subjectPatientId)
+                    ->when($subjectPatientId !== (int) $user->id, fn ($query) => $query->where('uploaded_by', $user->id))
                     ->whereIn('id', $recordingIds)
                     ->where('state', 'available')
                     ->count();
 
                 if ($availableRecordingCount !== count($recordingIds)) {
                     return response()->json([
-                        'message' => 'Choose only available ECG recordings belonging to your account.',
+                        'message' => 'Choose only available ECG recordings you can attach for the selected patient.',
                         'errors' => ['ecg_recording_ids' => ['One or more recordings are unavailable.']],
                     ], 422);
                 }
@@ -660,8 +667,15 @@ class ConsultationController extends Controller
                 ->whereNull('ended_at')
                 ->lockForUpdate()
                 ->first();
-            $timeoutMinutes = $configuration->ruleMinutes('assignment_timeout', 3);
-            if ($assignment && $now->greaterThanOrEqualTo(\Illuminate\Support\Carbon::parse($assignment->assigned_at)->addMinutes($timeoutMinutes))) {
+            $timeoutMinutes = $configuration->ruleMinutes('assignment_timeout', 1440);
+            $assignmentDeadline = $assignment === null
+                ? null
+                : ($record->booking_type === 'scheduled' && $record->starts_at !== null
+                    // Scheduled bookings stay acceptable up to the scheduled start time (stored in UTC),
+                    // even if an admin-saved assignment_timeout rule is only a few minutes.
+                    ? \Illuminate\Support\Carbon::parse($record->starts_at, 'UTC')
+                    : \Illuminate\Support\Carbon::parse($assignment->assigned_at)->addMinutes($timeoutMinutes));
+            if ($assignmentDeadline !== null && $now->greaterThanOrEqualTo($assignmentDeadline)) {
                 $nextVersion = (int) $record->version + 1;
                 DB::table('consultation_assignments')->where('id', $assignment->id)->update([
                     'state' => 'timed_out',

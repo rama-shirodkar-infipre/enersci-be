@@ -531,6 +531,7 @@ class CoreMasterController extends Controller
             'support-priorities' => ['table' => 'support_priorities', 'sort' => 'sort_order'],
             'notification-categories' => ['table' => 'notification_categories'],
             'export-formats' => ['table' => 'export_formats'],
+            'time-zones' => ['table' => 'time_zones'],
             default => null,
         };
     }
@@ -708,6 +709,10 @@ class CoreMasterController extends Controller
             ],
             'notification-categories' => $this->simpleCatalogRules('notification_categories', 50, 100),
             'export-formats' => $this->simpleCatalogRules('export_formats', 20, 60),
+            'time-zones' => [
+                'code' => ['required', 'string', 'max:80', 'timezone', Rule::unique('time_zones', 'code')],
+                'name' => ['required', 'string', 'min:2', 'max:120'],
+            ],
         };
     }
 

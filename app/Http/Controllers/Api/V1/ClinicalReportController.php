@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Services\NotificationService;
 use App\Services\PlatformConfigurationService;
+use DateTimeImmutable;
+use DateTimeZone;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -64,8 +66,8 @@ class ClinicalReportController extends Controller
                 'interpretation' => $structured['interpretation'],
                 'recommendation' => $structured['recommendation'],
                 'follow_up' => $structured['follow_up'],
-                'signed_at' => $version->signed_at,
-                'released_at' => $version->released_at,
+                'signed_at' => $this->verificationTimestamp($version->signed_at),
+                'released_at' => $this->verificationTimestamp($version->released_at),
                 'created_at' => $version->created_at,
                 'ecg_recording' => $this->ecgForConsultation((int) $record->id),
                 'delivery' => $this->latestReportDelivery((int) $report->id),
@@ -445,8 +447,8 @@ class ClinicalReportController extends Controller
                 'content' => (string) $version->content,
                 'structured_content' => $structured,
                 'created_at' => $version->created_at,
-                'signed_at' => $version->signed_at,
-                'released_at' => $version->released_at,
+                'signed_at' => $this->verificationTimestamp($version->signed_at),
+                'released_at' => $this->verificationTimestamp($version->released_at),
                 'correction_reason' => $version->correction_reason,
                 'integrity' => $this->integrityStatus($version),
                 'field_changes' => $previous === null ? [] : $this->fieldChanges($previous, $structured),
@@ -507,8 +509,11 @@ class ClinicalReportController extends Controller
         $content = $row->content === null ? '' : (string) $row->content;
         $structured = $this->structuredContent($content, $row);
         $reportTargetMinutes = app(PlatformConfigurationService::class)->ruleMinutes('report_target', 30);
-        $reportStart = $row->ends_at ?: ($row->starts_at ?: $row->requested_at);
-        $reportDueAt = $reportStart ? \Illuminate\Support\Carbon::parse($reportStart)->addMinutes($reportTargetMinutes) : null;
+        $scheduledAt = $row->ends_at ?: $row->starts_at;
+        $reportStart = $scheduledAt ?? $row->requested_at;
+        $reportDueAt = $reportStart
+            ? \Illuminate\Support\Carbon::parse($reportStart, $scheduledAt ? 'UTC' : config('app.timezone'))->addMinutes($reportTargetMinutes)
+            : null;
         $version = (object) [
             'content' => $content, 'content_sha256' => $row->content_sha256,
             'clinical_finding' => $row->clinical_finding, 'interpretation' => $row->interpretation,
@@ -523,7 +528,9 @@ class ClinicalReportController extends Controller
             'version' => $row->current_version === null ? null : (int) $row->current_version,
             'state' => $row->state,
             'consultation_state' => $row->consultation_state,
-            'consultation_ended_at' => $row->ends_at,
+            'consultation_ended_at' => $row->ends_at === null
+                ? null
+                : \Illuminate\Support\Carbon::parse($row->ends_at, 'UTC')->toIso8601String(),
             'report_target_minutes' => $reportTargetMinutes,
             'report_due_at' => $reportDueAt?->toIso8601String(),
             'report_overdue' => $reportDueAt !== null && now()->greaterThan($reportDueAt) && ! in_array($row->state, ['released', 'signed'], true),
@@ -544,13 +551,24 @@ class ClinicalReportController extends Controller
             'created_at' => $row->created_at,
             'updated_at' => $row->updated_at,
             'version_created_at' => $row->version_created_at,
-            'signed_at' => $row->signed_at,
-            'released_at' => $row->released_at,
+            'signed_at' => $this->verificationTimestamp($row->signed_at),
+            'released_at' => $this->verificationTimestamp($row->released_at),
             'ecg_recording' => $ecg,
             'delivery' => $this->latestReportDelivery($reportId),
             'deliveries' => $this->reportDeliveries($reportId),
             'integrity' => $row->current_version === null ? ['algorithm' => 'sha256', 'status' => 'not_available', 'verified' => false] : $this->integrityStatus($version),
         ];
+    }
+
+    private function verificationTimestamp(?string $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        // The sign and release actions write now() into offsetless DATETIME columns.
+        return (new DateTimeImmutable($value, new DateTimeZone(config('app.timezone'))))
+            ->format(DATE_ATOM);
     }
 
     private function reportRecord(int $reportId): object
@@ -832,6 +850,9 @@ class ClinicalReportController extends Controller
     {
         $ecg = $report['ecg_recording'] ?? [];
         $structured = $report['structured_content'];
+        $formatVerificationTime = fn (?string $value): ?string => $value === null
+            ? null
+            : (new DateTimeImmutable($value))->setTimezone(new DateTimeZone('Asia/Kolkata'))->format('d/M/Y h:i A').' IST';
         $lines = [
             'ENERSCI - ECG CLINICAL REPORT',
             'Report: '.$report['id'].'  Version: '.($report['version'] ?? 'N/A').'  State: '.$report['state'],
@@ -839,7 +860,8 @@ class ClinicalReportController extends Controller
             'Cardiologist: '.($report['clinician_name'] ?? 'Not assigned'),
             'Consultation: '.$report['consultation_id'],
             'Created: '.($report['version_created_at'] ?? $report['created_at'] ?? 'N/A'),
-            'Signed: '.($report['signed_at'] ?? 'Not signed').'  Released: '.($report['released_at'] ?? 'Not released'),
+            'Signed: '.($formatVerificationTime($report['signed_at']) ?? 'Not signed')
+                .'  Released: '.($formatVerificationTime($report['released_at']) ?? 'Not released'),
             '', 'ECG RECORDING',
             'Recording ID: '.($ecg['id'] ?? 'Not linked'),
             'Recorded at: '.($ecg['recorded_at'] ?? 'N/A').'  Speed: '.(($ecg['speed_mm_s'] ?? null) ? $ecg['speed_mm_s'].' mm/s' : 'Not recorded'),

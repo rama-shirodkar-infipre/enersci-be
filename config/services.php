@@ -44,4 +44,11 @@ return [
         'service_account_path' => env('FIREBASE_SERVICE_ACCOUNT_PATH'),
     ],
 
+    'livekit' => [
+        'url' => env('LIVEKIT_URL'),
+        'api_key' => env('LIVEKIT_API_KEY'),
+        'api_secret' => env('LIVEKIT_API_SECRET'),
+        'token_ttl_seconds' => (int) env('LIVEKIT_TOKEN_TTL_SECONDS', 3600),
+    ],
+
 ];

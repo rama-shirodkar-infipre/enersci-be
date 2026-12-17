@@ -53,7 +53,7 @@ class PlatformConfigurationService
             'consultation_rules' => [
                 'immediate_fee' => 'TZS 75,000',
                 'scheduled_fee' => 'TZS 50,000',
-                'assignment_timeout' => '3 minutes',
+                'assignment_timeout' => '1440 minutes',
                 'report_target' => '30 minutes',
             ],
             'service_availability' => [],
@@ -160,6 +160,18 @@ class PlatformConfigurationService
             })
             ->whereColumn('consents.policy_id', 'policies.id')
             ->exists();
+    }
+
+    public function hasEcgUploadConsent(int $actorId, int $subjectPatientId): bool
+    {
+        if (! $this->privacyEnabled('require_consent_before_ecg', true)) {
+            return true;
+        }
+
+        // When a guardian uploads or attaches ECGs for a family member, check the guardian's active consent.
+        $consenterId = $actorId !== $subjectPatientId ? $actorId : $subjectPatientId;
+
+        return $this->hasCurrentEcgConsent($consenterId);
     }
 
     public function maskExportData(): bool
