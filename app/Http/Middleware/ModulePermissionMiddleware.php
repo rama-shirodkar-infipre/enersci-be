@@ -14,7 +14,7 @@ class ModulePermissionMiddleware
     public function handle(Request $request, Closure $next): Response
     {
         $path = preg_replace('~^api/v\d+/~', '', $request->path()) ?? $request->path();
-        if (in_array($path, ['me', 'me/permissions', 'logout'], true)) {
+        if (in_array($path, ['me', 'me/permissions', 'me/locale', 'logout'], true)) {
             return $next($request);
         }
 

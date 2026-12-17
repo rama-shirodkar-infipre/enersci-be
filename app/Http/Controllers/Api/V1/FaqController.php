@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\PlatformConfigurationService;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -190,12 +191,22 @@ class FaqController extends Controller
             return $requestedLocaleId;
         }
 
+        $requestedCode = $request->header('X-Locale') ?: $request->query('locale');
+        if (is_string($requestedCode) && $requestedCode !== '') {
+            $requestedId = DB::table('locales')->where('code', $requestedCode)->where('is_active', true)->value('id');
+            if ($requestedId !== null) {
+                return (int) $requestedId;
+            }
+        }
+
         $preferredLocaleId = $request->user()?->preferred_locale_id;
         if ($preferredLocaleId !== null && DB::table('locales')->where('id', $preferredLocaleId)->where('is_active', true)->exists()) {
             return (int) $preferredLocaleId;
         }
 
-        $defaultLocaleId = DB::table('locales')->where('is_active', true)->orderBy('id')->value('id');
+        $defaultCode = app(PlatformConfigurationService::class)->current()['data']['default_locale_code'] ?? 'en';
+        $defaultLocaleId = DB::table('locales')->where('code', $defaultCode)->where('is_active', true)->value('id')
+            ?: DB::table('locales')->where('is_active', true)->orderBy('id')->value('id');
 
         return $defaultLocaleId === null ? null : (int) $defaultLocaleId;
     }

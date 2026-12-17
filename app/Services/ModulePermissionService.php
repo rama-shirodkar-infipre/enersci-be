@@ -116,8 +116,13 @@ class ModulePermissionService
             'support-tickets' => 'support',
             'agents', 'drivers', 'field-applications', 'agent-applications', 'driver-applications' => 'fieldnetwork',
             'faqs' => 'content',
-            'notification-templates', 'notification-deliveries', 'communications' => 'notifications',
-            'specialists', 'clinicians', 'routing-rules', 'clinician-applications', 'clinician-application', 'clinician-credentials', 'clinician-facility-affiliations' => 'specialists',
+            'notification-templates', 'notification-deliveries', 'notification-event-settings', 'communications' => 'notifications',
+            // The Cardiologists page and the Specialist Network page are
+            // separate sidebar modules. Resolve each API family to the same
+            // module key that controls its page so a menu grant also governs
+            // every endpoint used by that page.
+            'specialists', 'routing-rules' => 'specialists',
+            'clinicians', 'cardiologists', 'clinician-applications', 'clinician-application', 'clinician-credentials', 'clinician-facility-affiliations' => 'cardiologists',
             'consultations' => 'consultations',
             'clinical-reports' => 'exports',
             'emergencies', 'referrals' => 'emergency',
@@ -126,7 +131,11 @@ class ModulePermissionService
             'facilities', 'facility-contacts', 'facility-staff', 'facility', 'facility-affiliations' => 'facilities',
             'patients' => 'patients',
             'patient-profile', 'family-members', 'medical-items', 'medical-item-types', 'emergency-contacts' => 'patients',
-            'masters', 'settings', 'integrations', 'policies' => 'settings',
+            // Settings & audit is a parent workspace with several tabs. Keep
+            // each tab's API resources under the same module permission so a
+            // grant on Settings applies to Configuration, Integrations,
+            // Policies, and Languages alike.
+            'masters', 'settings', 'integrations', 'policies', 'translations', 'locales', 'platform-configuration', 'content-translations' => 'settings',
             'exports', 'export-requests' => 'exports',
             'dashboard' => 'dashboard',
             'earnings', 'settlements', 'settlement-requests', 'settlement-batches' => 'finance',

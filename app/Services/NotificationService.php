@@ -11,6 +11,19 @@ class NotificationService
 {
     public function __construct(private readonly FirebaseMessagingService $firebase) {}
 
+    /** Whether a configured workflow event permits a channel; absent rules preserve legacy behavior. */
+    public function isChannelEnabled(string $code, string $channel): bool
+    {
+        $setting = DB::table('notification_event_settings')->where('event_key', $code)->first();
+        if (! $setting) {
+            return $channel !== 'push' || $this->firebaseConfigured();
+        }
+
+        return (bool) $setting->enabled
+            && in_array($channel, json_decode($setting->channels, true) ?: [], true)
+            && ($channel !== 'push' || $this->firebaseConfigured());
+    }
+
     /** Notify currently active administrators about a workflow event. */
     public function notifyAdmins(string $code, string $eventKey, array $values = []): void
     {
@@ -54,6 +67,18 @@ class NotificationService
     /** Notify a list of users using published templates for this event code. */
     public function notify(string $code, array $userIds, string $eventKey, array $values = []): void
     {
+        $eventSetting = DB::table('notification_event_settings')->where('event_key', $code)->first();
+        if ($eventSetting && ! (bool) $eventSetting->enabled) {
+            return;
+        }
+        $enabledChannels = $eventSetting ? json_decode($eventSetting->channels, true) : ['email', 'push', 'in_app'];
+        $enabledChannels = is_array($enabledChannels) ? $enabledChannels : [];
+        if (! $this->firebaseConfigured()) {
+            $enabledChannels = array_values(array_diff($enabledChannels, ['push']));
+        }
+        $deliveryChannels = array_values(array_intersect($enabledChannels, ['email', 'push']));
+        $inAppEnabled = in_array('in_app', $enabledChannels, true);
+
         foreach (array_unique(array_map('intval', $userIds)) as $userId) {
             $user = DB::table('users')->where('id', $userId)->first();
             if (! $user) {
@@ -64,7 +89,7 @@ class NotificationService
             $templates = DB::table('notification_templates')
                 ->where('code', $code)
                 ->where('state', 'published')
-                ->whereIn('channel', ['email', 'push'])
+                ->whereIn('channel', $deliveryChannels === [] ? ['__none__'] : $deliveryChannels)
                 ->when($localeId !== null, fn ($query) => $query->where('locale_id', $localeId))
                 ->orderByDesc('version')
                 ->get()
@@ -73,11 +98,20 @@ class NotificationService
             if ($templates->isEmpty()) {
                 $templates = DB::table('notification_templates')
                     ->where('code', $code)->where('state', 'published')
-                    ->whereIn('channel', ['email', 'push'])->orderByDesc('version')->get()->keyBy('channel');
+                    ->whereIn('channel', $deliveryChannels === [] ? ['__none__'] : $deliveryChannels)->orderByDesc('version')->get()->keyBy('channel');
             }
 
             $displayTemplate = $templates->get('push') ?? $templates->get('email');
-            if ($displayTemplate) {
+            if ($inAppEnabled && ! $displayTemplate) {
+                $displayTemplate = DB::table('notification_templates')->where('code', $code)->where('state', 'published')
+                    ->whereIn('channel', ['push', 'email'])->when($localeId !== null, fn ($query) => $query->where('locale_id', $localeId))
+                    ->orderByDesc('version')->first();
+                if (! $displayTemplate) {
+                    $displayTemplate = DB::table('notification_templates')->where('code', $code)->where('state', 'published')
+                        ->whereIn('channel', ['push', 'email'])->orderByDesc('version')->first();
+                }
+            }
+            if ($inAppEnabled && $displayTemplate) {
                 $this->createInboxNotification($userId, $displayTemplate, $eventKey, $values, $user->name);
             }
 
@@ -275,5 +309,12 @@ class NotificationService
         }
 
         return strtr($text, $replacements);
+    }
+
+    private function firebaseConfigured(): bool
+    {
+        $path = (string) config('services.firebase.service_account_path');
+
+        return (string) config('services.firebase.project_id') !== '' && $path !== '' && is_file($path);
     }
 }

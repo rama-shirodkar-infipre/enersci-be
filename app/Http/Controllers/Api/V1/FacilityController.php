@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\LocalizedContentService;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -1035,7 +1036,7 @@ class FacilityController extends Controller
 
     private function facilitySummary(object $facility): array
     {
-        return [
+        $data = [
             'id' => (int) $facility->id,
             'name' => $facility->name,
             'type' => ['id' => (int) $facility->type_id, 'code' => $facility->type_code, 'name' => $facility->type_name],
@@ -1055,6 +1056,16 @@ class FacilityController extends Controller
             'accepting_patients' => (bool) $facility->accepting_patients,
             'is_active' => (bool) $facility->is_active,
         ];
+        $localizer = app(LocalizedContentService::class);
+        $data = $localizer->localizeMany('facilities', [$data], ['name', 'address'])[0];
+        $data['type']['name'] = $localizer->localizeMany('facility-types', [[
+            'id' => $data['type']['id'], 'name' => $data['type']['name'],
+        ]], ['name'])[0]['name'];
+        $data['region']['name'] = $localizer->localizeMany('regions', [[
+            'id' => $data['region']['id'], 'name' => $data['region']['name'],
+        ]], ['name'])[0]['name'];
+
+        return $data;
     }
 
     /** Build facility list rows with the operational fields used by the admin directory. */
@@ -1224,6 +1235,7 @@ class FacilityController extends Controller
                 'name' => $capability->name,
                 'verified_at' => $capability->verified_at,
             ])->all();
+        $data['capabilities'] = app(LocalizedContentService::class)->localizeMany('facility-capabilities', $data['capabilities'], ['name']);
         $data['clinicians'] = DB::table('clinician_facility_affiliations')
             ->join('clinician_profiles', 'clinician_profiles.user_id', '=', 'clinician_facility_affiliations.clinician_id')
             ->join('users', 'users.id', '=', 'clinician_profiles.user_id')

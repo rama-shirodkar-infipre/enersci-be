@@ -224,7 +224,7 @@ class AdminApiDemoSeeder extends Seeder
         );
 
         $this->command?->info('Admin API demo records are ready (local/test only).');
-        $this->command?->line('Admin login: demo.admin@example.test / DemoPassword123!');
+        $this->command?->line('Admin login: demo.admin@example.test / Admin@123');
         $this->command?->line('Patient ID: '.$patientId.'; Cardiologist ID: '.$clinicianId.'; Device ID: '.$deviceId.'; ECG ID: '.$recordingId.'; Integration ID: '.$integrationId);
     }
 }

@@ -4,8 +4,8 @@ namespace Database\Seeders;
 
 use App\Models\User;
 use Illuminate\Database\Seeder;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -53,7 +53,7 @@ class FullWorkflowDemoSeeder extends Seeder
                 DB::table('user_onboarding_steps')->updateOrInsert(
                     ['user_id' => $user->id, 'step_key' => $step],
                     ['status' => $isDone ? 'done' : 'pending', 'completed_at' => $isDone ? $now->copy()->subDays(6 - array_search($step, ['invitation_sent', 'password_changed', 'mfa_enabled', 'admin_approved', 'user_verified', 'platform_access'])) : null,
-                     'details' => $isDone ? json_encode(['source' => 'Local demo workflow fixture']) : null, 'created_at' => $now, 'updated_at' => $now],
+                        'details' => $isDone ? json_encode(['source' => 'Local demo workflow fixture']) : null, 'created_at' => $now, 'updated_at' => $now],
                 );
             }
         }
@@ -72,7 +72,9 @@ class FullWorkflowDemoSeeder extends Seeder
             ]);
         }
         $languageId = (int) DB::table('languages')->orderBy('id')->value('id');
-        if ($languageId) DB::table('clinician_languages')->updateOrInsert(['clinician_id' => $clinician->id, 'language_id' => $languageId], []);
+        if ($languageId) {
+            DB::table('clinician_languages')->updateOrInsert(['clinician_id' => $clinician->id, 'language_id' => $languageId], []);
+        }
 
         $consultation = DB::table('consultations')->where('patient_id', $patient->id)->where('idempotency_key', 'admin-api-completed')->first();
         $recording = DB::table('ecg_recordings')->where('patient_id', $patient->id)->orderBy('id')->first();
@@ -100,14 +102,17 @@ class FullWorkflowDemoSeeder extends Seeder
         $this->seedExportsAndAudit($admin, $patient, $now);
 
         $this->command?->info('Connected local demo workflows are ready: users, care, ECG, emergency, facility, support, field network, communications, payments, governance and audit.');
-        $this->command?->line('Demo accounts use DemoPassword123! (local only). Admin: demo.admin@example.test; Patient: demo.patient@example.test; Cardiologist: demo.cardiologist@example.test.');
+        $this->command?->line('Local demo passwords: Admin demo.admin@example.test / Admin@123; Patient and Cardiologist / DemoPassword123!.');
     }
 
     private function user(string $email, string $name, string $roleCode, $now): User
     {
-        $user = User::updateOrCreate(['email' => $email], ['name' => $name, 'phone' => null, 'password' => 'DemoPassword123!', 'status' => 'active', 'mfa_required' => false]);
+        $user = User::updateOrCreate(['email' => $email], ['name' => $name, 'phone' => null, 'password' => $email === 'demo.admin@example.test' ? 'Admin@123' : 'DemoPassword123!', 'status' => 'active', 'mfa_required' => false]);
         $roleId = (int) DB::table('roles')->where('code', $roleCode)->value('id');
-        if ($roleId) DB::table('role_assignments')->updateOrInsert(['user_id' => $user->id, 'role_id' => $roleId], ['scope_type' => null, 'scope_id' => null, 'assigned_by' => null, 'starts_at' => null, 'ends_at' => null, 'created_at' => $now, 'updated_at' => $now]);
+        if ($roleId) {
+            DB::table('role_assignments')->updateOrInsert(['user_id' => $user->id, 'role_id' => $roleId], ['scope_type' => null, 'scope_id' => null, 'assigned_by' => null, 'starts_at' => null, 'ends_at' => null, 'created_at' => $now, 'updated_at' => $now]);
+        }
+
         return $user;
     }
 
@@ -120,7 +125,9 @@ class FullWorkflowDemoSeeder extends Seeder
         $urgencyHigh = (int) DB::table('emergency_urgency_levels')->where('code', 'high')->value('id');
         $urgencyCritical = (int) DB::table('emergency_urgency_levels')->where('code', 'critical')->value('id');
         $dispositionId = (int) DB::table('clinical_dispositions')->where('code', 'refer_to_facility')->value('id');
-        if (! $triggerId || ! $urgencyHigh || ! $urgencyCritical) return;
+        if (! $triggerId || ! $urgencyHigh || ! $urgencyCritical) {
+            return;
+        }
         foreach ([
             ['key' => 'demo-emergency-open-001', 'patient' => $patientTwo, 'urgency' => $urgencyHigh, 'status' => 'open', 'ack' => false],
             ['key' => 'demo-emergency-ack-001', 'patient' => $patient, 'urgency' => $urgencyCritical, 'status' => 'acknowledged', 'ack' => true],
@@ -136,9 +143,11 @@ class FullWorkflowDemoSeeder extends Seeder
             DB::table('emergency_case_events')->updateOrInsert(['emergency_case_id' => $caseId, 'event_type' => 'case_created'], ['actor_id' => $row['patient']->id, 'details' => json_encode(['demo' => true, 'urgency' => $row['status']]), 'created_at' => $now->copy()->subMinutes(25)]);
             if ($row['ack']) {
                 DB::table('emergency_case_events')->updateOrInsert(['emergency_case_id' => $caseId, 'event_type' => 'case_acknowledged'], ['actor_id' => $clinician->id, 'details' => json_encode(['demo' => true]), 'created_at' => $now->copy()->subMinutes(18)]);
-                if ($dispositionId) DB::table('emergency_triages')->updateOrInsert(['emergency_case_id' => $caseId, 'clinician_id' => $clinician->id], [
-                    'recording_id' => $recordingId, 'disposition_id' => $dispositionId, 'clinical_note' => 'Demo triage: urgent in-person assessment recommended.', 'referral_recommended' => true, 'reviewed_at' => $now->copy()->subMinutes(15), 'created_at' => $now->copy()->subMinutes(15),
-                ]);
+                if ($dispositionId) {
+                    DB::table('emergency_triages')->updateOrInsert(['emergency_case_id' => $caseId, 'clinician_id' => $clinician->id], [
+                        'recording_id' => $recordingId, 'disposition_id' => $dispositionId, 'clinical_note' => 'Demo triage: urgent in-person assessment recommended.', 'referral_recommended' => true, 'reviewed_at' => $now->copy()->subMinutes(15), 'created_at' => $now->copy()->subMinutes(15),
+                    ]);
+                }
                 if ($facilityId) {
                     $serviceType = DB::table('referral_service_types')->where('code', 'emergency_care')->value('id');
                     DB::table('referrals')->updateOrInsert(['emergency_case_id' => $caseId], [
@@ -166,7 +175,9 @@ class FullWorkflowDemoSeeder extends Seeder
     {
         $categoryId = (int) DB::table('support_categories')->where('code', 'account_help')->value('id');
         $priorityId = (int) DB::table('support_priorities')->where('code', 'normal')->value('id');
-        if (! $categoryId || ! $priorityId) return;
+        if (! $categoryId || ! $priorityId) {
+            return;
+        }
         foreach ([[$patient, 'Unable to update profile details', 'open'], [$patientTwo, 'Question about consultation booking', 'resolved']] as [$requester, $subject, $state]) {
             DB::table('support_tickets')->updateOrInsert(['subject' => $subject], [
                 'requester_id' => $requester->id, 'category_id' => $categoryId, 'priority_id' => $priorityId, 'subject' => $subject,
@@ -175,7 +186,9 @@ class FullWorkflowDemoSeeder extends Seeder
             $ticketId = (int) DB::table('support_tickets')->where('subject', $subject)->value('id');
             DB::table('support_ticket_events')->updateOrInsert(['ticket_id' => $ticketId, 'event_type' => 'created'], ['actor_id' => $requester->id, 'note' => 'Ticket opened by demo user.', 'created_at' => $now->copy()->subDays($state === 'open' ? 0 : 4)]);
             DB::table('support_ticket_events')->updateOrInsert(['ticket_id' => $ticketId, 'event_type' => 'assigned'], ['actor_id' => $support->id, 'note' => 'Assigned to demo support officer.', 'created_at' => $now->copy()->subDays($state === 'open' ? 0 : 4)->addMinutes(5)]);
-            if ($state === 'resolved') DB::table('support_ticket_events')->updateOrInsert(['ticket_id' => $ticketId, 'event_type' => 'resolved'], ['actor_id' => $support->id, 'note' => 'Resolved after sharing booking instructions.', 'created_at' => $now->copy()->subDays(3)]);
+            if ($state === 'resolved') {
+                DB::table('support_ticket_events')->updateOrInsert(['ticket_id' => $ticketId, 'event_type' => 'resolved'], ['actor_id' => $support->id, 'note' => 'Resolved after sharing booking instructions.', 'created_at' => $now->copy()->subDays(3)]);
+            }
         }
     }
 
@@ -185,7 +198,9 @@ class FullWorkflowDemoSeeder extends Seeder
         $driverAppId = $this->application($driver, 'driver', $agent->id, $regionId, 'agent_review', $now);
         foreach ([[$agentAppId, 'agent', $agent->id, 'verified'], [$driverAppId, 'driver', $driver->id, 'submitted']] as [$appId, $type, $ownerId, $documentState]) {
             $docs = DB::table('field_document_types')->where('application_type', $type)->where('is_active', true)->where('required', true)->orderBy('id')->get();
-            if ($docs->isEmpty()) $docs = DB::table('field_document_types')->where('application_type', $type)->where('is_active', true)->orderBy('id')->limit(1)->get();
+            if ($docs->isEmpty()) {
+                $docs = DB::table('field_document_types')->where('application_type', $type)->where('is_active', true)->orderBy('id')->limit(1)->get();
+            }
             foreach ($docs as $doc) {
                 $fileName = 'demo-'.$type.'-'.$doc->code.'.txt';
                 $path = 'demo/field-applications/'.$appId.'/'.$fileName;
@@ -198,12 +213,14 @@ class FullWorkflowDemoSeeder extends Seeder
         DB::table('field_application_decisions')->updateOrInsert(['application_id' => $agentAppId, 'stage' => 'final'], ['decision' => 'approve', 'reason_id' => null, 'note' => 'Local demo application approved after document review.', 'reviewer_id' => $admin->id, 'decided_at' => $now->copy()->subDays(2), 'created_at' => $now->copy()->subDays(2)]);
         DB::table('field_application_decisions')->updateOrInsert(['application_id' => $driverAppId, 'stage' => 'application'], ['decision' => 'submitted', 'reason_id' => null, 'note' => 'Local demo driver application submitted and awaiting agent review.', 'reviewer_id' => $driver->id, 'decided_at' => $now->copy()->subDays(3), 'created_at' => $now->copy()->subDays(3)]);
     }
+
     private function application(User $user, string $type, ?int $sponsor, int $regionId, string $state, $now): int
     {
         DB::table('field_applications')->updateOrInsert(['user_id' => $user->id, 'application_type' => $type], [
             'sponsor_agent_id' => $sponsor, 'region_id' => $regionId, 'operating_area' => 'Panaji and nearby communities', 'address' => 'Local demo address, Goa',
             'state' => $state, 'submitted_at' => $now->copy()->subDays(3), 'declaration_accepted_at' => $now->copy()->subDays(3), 'final_decided_at' => $state === 'approved' ? $now->copy()->subDays(2) : null, 'created_at' => $now->copy()->subDays(3), 'updated_at' => $now,
         ]);
+
         return (int) DB::table('field_applications')->where('user_id', $user->id)->where('application_type', $type)->value('id');
     }
 
@@ -215,7 +232,9 @@ class FullWorkflowDemoSeeder extends Seeder
         $categoryId = (int) DB::table('notification_categories')->where('code', 'care_updates')->value('id');
         $templateId = (int) DB::table('notification_templates')->where('code', 'consultation.requested')->value('id');
         foreach ($users as $user) {
-            if ($categoryId) DB::table('notification_preferences')->updateOrInsert(['user_id' => $user->id, 'category_id' => $categoryId, 'channel' => 'email'], ['enabled' => true, 'created_at' => $now, 'updated_at' => $now]);
+            if ($categoryId) {
+                DB::table('notification_preferences')->updateOrInsert(['user_id' => $user->id, 'category_id' => $categoryId, 'channel' => 'email'], ['enabled' => true, 'created_at' => $now, 'updated_at' => $now]);
+            }
             $eventKey = 'demo-welcome-'.$user->id;
             DB::table('notification_deliveries')->updateOrInsert(['user_id' => $user->id, 'event_key' => $eventKey, 'channel' => 'email'], ['template_id' => $templateId ?: null, 'state' => 'delivered', 'provider_reference' => 'demo-mail-'.$user->id, 'delivered_at' => $now->copy()->subDays(6), 'error_code' => null, 'created_at' => $now->copy()->subDays(6)]);
             DB::table('notifications')->updateOrInsert(['type' => 'demo.care_update', 'notifiable_type' => User::class, 'notifiable_id' => $user->id], ['id' => (string) Str::uuid(), 'data' => json_encode(['title' => 'Welcome to ENERSCI demo', 'message' => 'Your local demo account is ready.']), 'read_at' => null, 'created_at' => $now->copy()->subDays(6), 'updated_at' => $now->copy()->subDays(6)]);
@@ -225,7 +244,9 @@ class FullWorkflowDemoSeeder extends Seeder
 
     private function seedFinance(User $admin, User $clinician, ?object $consultation, int $tierId, int $modeId, int $currencyId, User $finance, $now): void
     {
-        if (! $consultation || ! $tierId || ! $modeId || ! $currencyId) return;
+        if (! $consultation || ! $tierId || ! $modeId || ! $currencyId) {
+            return;
+        }
         $providerId = (int) DB::table('payment_providers')->where('code', 'simulated')->value('id');
         if (! $providerId) {
             DB::table('payment_providers')->insert(['code' => 'simulated', 'name' => 'Local Simulated Payment Provider', 'environment' => 'sandbox', 'is_active' => true, 'created_at' => $now, 'updated_at' => $now]);
@@ -278,21 +299,28 @@ class FullWorkflowDemoSeeder extends Seeder
             }
         }
         $region = DB::table('regions')->where('id', $regionId)->first();
-        if ($region) DB::table('districts')->updateOrInsert(['region_id' => $regionId, 'code' => 'DEMO-PANAJI'], ['name' => 'Demo Panaji District', 'is_active' => true, 'created_at' => $now, 'updated_at' => $now]);
+        if ($region) {
+            DB::table('districts')->updateOrInsert(['region_id' => $regionId, 'code' => 'DEMO-PANAJI'], ['name' => 'Demo Panaji District', 'is_active' => true, 'created_at' => $now, 'updated_at' => $now]);
+        }
     }
 
     private function seedExportsAndAudit(User $admin, User $patient, $now): void
     {
         $formatId = (int) DB::table('export_formats')->where('code', 'csv')->value('id');
-        if ($formatId) DB::table('export_requests')->updateOrInsert(['requester_id' => $admin->id, 'resource_type' => 'patients', 'reason' => 'Local demo export preview'], ['filters' => json_encode(['status' => 'active']), 'format_id' => $formatId, 'state' => 'completed', 'upload_id' => null, 'expires_at' => $now->copy()->addDays(7), 'created_at' => $now->copy()->subDay(), 'updated_at' => $now]);
+        if ($formatId) {
+            DB::table('export_requests')->updateOrInsert(['requester_id' => $admin->id, 'resource_type' => 'patients', 'reason' => 'Local demo export preview'], ['filters' => json_encode(['status' => 'active']), 'format_id' => $formatId, 'state' => 'completed', 'upload_id' => null, 'expires_at' => $now->copy()->addDays(7), 'created_at' => $now->copy()->subDay(), 'updated_at' => $now]);
+        }
         foreach ([['demo.users.seeded', 'user', (string) $patient->id], ['demo.configuration.ready', 'demo', 'local-workflows']] as [$action, $resource, $id]) {
             DB::table('audit_events')->updateOrInsert(['action' => $action, 'resource_type' => $resource, 'resource_id' => $id], ['actor_id' => $admin->id, 'purpose' => 'Local demo audit trail.', 'ip_address' => '127.0.0.1', 'trace_id' => 'demo-seed-'.Str::uuid(), 'details' => json_encode(['demo' => true]), 'created_at' => $now]);
         }
     }
+
     private function seedCareOperations(User $patient, User $patientTwo, User $clinician, User $admin, int $facilityId, ?object $consultation, ?object $recording, $now): void
     {
         $relationshipTypeId = (int) DB::table('relationship_types')->where('code', 'spouse')->value('id');
-        if ($relationshipTypeId) DB::table('patient_relationships')->updateOrInsert(['patient_id' => $patient->id, 'related_patient_id' => $patientTwo->id], ['relationship_type_id' => $relationshipTypeId, 'created_by' => $patient->id, 'is_active' => true, 'created_at' => $now, 'updated_at' => $now]);
+        if ($relationshipTypeId) {
+            DB::table('patient_relationships')->updateOrInsert(['patient_id' => $patient->id, 'related_patient_id' => $patientTwo->id], ['relationship_type_id' => $relationshipTypeId, 'created_by' => $patient->id, 'is_active' => true, 'created_at' => $now, 'updated_at' => $now]);
+        }
         if ($consultation) {
             DB::table('consultation_assignments')->updateOrInsert(['consultation_id' => $consultation->id, 'clinician_id' => $clinician->id], ['assigned_by' => $admin->id, 'state' => 'completed', 'reason' => 'Local demo assignment', 'assigned_at' => $now->copy()->subDays(9), 'ended_at' => $now->copy()->subDays(9)->addMinutes(30), 'created_at' => $now->copy()->subDays(9)]);
             DB::table('consultation_events')->updateOrInsert(['consultation_id' => $consultation->id, 'event_type' => 'demo_lifecycle', 'version' => 1], ['from_state' => 'requested', 'to_state' => $consultation->state, 'actor_id' => $clinician->id, 'reason' => 'Local demo lifecycle event', 'created_at' => $now->copy()->subDays(9)]);
@@ -308,7 +336,9 @@ class FullWorkflowDemoSeeder extends Seeder
             $uploadId = (int) DB::table('uploads')->insertGetId(['owner_id' => $patient->id, 'purpose' => 'ecg_waveform', 'disk' => 'local', 'path' => $path, 'original_name' => 'demo-waveform.csv', 'mime_type' => 'text/csv', 'size_bytes' => strlen($content), 'sha256' => hash('sha256', $content), 'scan_status' => 'clean', 'upload_status' => 'stored', 'created_at' => $now, 'updated_at' => $now]);
             DB::table('ecg_recording_artifacts')->updateOrInsert(['recording_id' => $recording->id, 'artifact_type' => 'waveform'], ['upload_id' => $uploadId, 'created_at' => $now]);
             $messageId = (int) DB::table('consultation_messages')->where('client_message_id', 'demo-consultation-message-001')->value('id');
-            if ($messageId) DB::table('consultation_message_attachments')->updateOrInsert(['message_id' => $messageId, 'upload_id' => $uploadId], []);
+            if ($messageId) {
+                DB::table('consultation_message_attachments')->updateOrInsert(['message_id' => $messageId, 'upload_id' => $uploadId], []);
+            }
         }
         if ($facilityId) {
             $vendorId = (int) DB::table('device_vendors')->where('code', 'demo-postman-vendor')->value('id');
@@ -320,21 +350,30 @@ class FullWorkflowDemoSeeder extends Seeder
             }
         }
     }
+
     private function seedAuxiliaryFlows(User $patient, User $patientTwo, User $clinician, User $admin, int $tierId, int $regionId, ?object $recording, $now): void
     {
-        if ($tierId && $regionId) DB::table('commission_rules')->updateOrInsert(['service_tier_id' => $tierId, 'region_id' => $regionId, 'effective_from' => $now->copy()->subDays(30)], ['percent_basis_points' => 2000, 'effective_to' => null, 'created_by' => $admin->id, 'created_at' => $now->copy()->subDays(30)]);
+        if ($tierId && $regionId) {
+            DB::table('commission_rules')->updateOrInsert(['service_tier_id' => $tierId, 'region_id' => $regionId, 'effective_from' => $now->copy()->subDays(30)], ['percent_basis_points' => 2000, 'effective_to' => null, 'created_by' => $admin->id, 'created_at' => $now->copy()->subDays(30)]);
+        }
         $modelId = (int) DB::table('device_models')->where('code', 'demo-ecg-model')->value('id');
-        if ($modelId) DB::table('ecg_device_profiles')->updateOrInsert(['model_id' => $modelId, 'profile_version' => 'demo-1'], ['min_firmware' => '1.0', 'max_firmware' => null, 'lead_configuration' => 'Lead II', 'sampling_rate_min' => 250, 'sampling_rate_max' => 500, 'format_code' => 'csv', 'is_active' => true, 'effective_from' => $now->copy()->subDays(30), 'effective_to' => null, 'created_at' => $now, 'updated_at' => $now]);
+        if ($modelId) {
+            DB::table('ecg_device_profiles')->updateOrInsert(['model_id' => $modelId, 'profile_version' => 'demo-1'], ['min_firmware' => '1.0', 'max_firmware' => null, 'lead_configuration' => 'Lead II', 'sampling_rate_min' => 250, 'sampling_rate_max' => 500, 'format_code' => 'csv', 'is_active' => true, 'effective_from' => $now->copy()->subDays(30), 'effective_to' => null, 'created_at' => $now, 'updated_at' => $now]);
+        }
         if ($recording) {
             DB::table('ecg_upload_attempts')->updateOrInsert(['recording_id' => $recording->id, 'attempt_number' => 1], ['state' => 'failed', 'error_code' => 'network_timeout', 'started_at' => $now->copy()->subDays(4)->subMinutes(3), 'completed_at' => $now->copy()->subDays(4)->subMinutes(2), 'created_at' => $now->copy()->subDays(4)->subMinutes(3)]);
             DB::table('ecg_upload_attempts')->updateOrInsert(['recording_id' => $recording->id, 'attempt_number' => 2], ['state' => 'completed', 'error_code' => null, 'started_at' => $now->copy()->subDays(4)->subMinutes(1), 'completed_at' => $now->copy()->subDays(4), 'created_at' => $now->copy()->subDays(4)->subMinutes(1)]);
         }
         DB::table('slot_holds')->updateOrInsert(['patient_id' => $patientTwo->id, 'clinician_id' => $clinician->id, 'starts_at' => $now->copy()->addDay()->setTime(10, 0)], ['created_by' => $patientTwo->id, 'service_tier_id' => $tierId, 'booking_type' => 'scheduled', 'ends_at' => $now->copy()->addDay()->setTime(10, 30), 'expires_at' => $now->copy()->addHours(2), 'state' => 'held', 'created_at' => $now, 'updated_at' => $now, 'consultation_id' => null, 'timezone' => 'Asia/Kolkata']);
         $localeId = (int) DB::table('locales')->where('code', 'en')->value('id');
-        if ($localeId) DB::table('translation_entries')->updateOrInsert(['namespace' => 'admin_web.dashboard', 'translation_key' => 'demo_welcome_title', 'locale_id' => $localeId, 'version' => 1], ['source_value' => 'Welcome to ENERSCI', 'value' => 'Welcome to ENERSCI', 'translator_note' => 'Local demo translation fixture.', 'state' => 'published', 'updated_by' => $admin->id, 'created_at' => $now, 'updated_at' => $now]);
+        if ($localeId) {
+            DB::table('translation_entries')->updateOrInsert(['namespace' => 'admin_web.dashboard', 'translation_key' => 'demo_welcome_title', 'locale_id' => $localeId, 'version' => 1], ['source_value' => 'Welcome to ENERSCI', 'value' => 'Welcome to ENERSCI', 'translator_note' => 'Local demo translation fixture.', 'state' => 'published', 'updated_by' => $admin->id, 'created_at' => $now, 'updated_at' => $now]);
+        }
         $pushToken = 'demo-fcm-token-local-'.$patient->id;
         DB::table('push_devices')->updateOrInsert(['token_hash' => hash('sha256', $pushToken)], ['user_id' => $patient->id, 'app_code' => 'patient_mobile_app', 'platform' => 'android', 'device_name' => 'Demo Android device', 'token_encrypted' => Crypt::encryptString($pushToken), 'last_seen_at' => $now, 'revoked_at' => null, 'created_at' => $now, 'updated_at' => $now]);
         $payment = DB::table('payment_attempts')->where('idempotency_key', 'like', 'demo-payment-%')->orderBy('id')->first();
-        if ($payment) DB::table('refunds')->updateOrInsert(['payment_attempt_id' => $payment->id], ['amount_minor' => 500, 'reason' => 'Local demo partial refund request.', 'state' => 'pending', 'provider_refund_id' => null, 'approved_by' => null, 'completed_at' => null, 'created_at' => $now, 'updated_at' => $now]);
+        if ($payment) {
+            DB::table('refunds')->updateOrInsert(['payment_attempt_id' => $payment->id], ['amount_minor' => 500, 'reason' => 'Local demo partial refund request.', 'state' => 'pending', 'provider_refund_id' => null, 'approved_by' => null, 'completed_at' => null, 'created_at' => $now, 'updated_at' => $now]);
+        }
     }
 }

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\LocalizedContentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -438,11 +439,30 @@ class CoreMasterController extends Controller
             $query->orderBy($config['table'].'.name');
         }
 
-        return response()->json(
-            $query->paginate(50)->through(
-                fn (object $record): array => $this->masterListData($resource, $record),
-            ),
-        );
+        $page = $query->paginate(50);
+        $items = $page->getCollection()->map(fn (object $record): array => $this->masterListData($resource, $record, false))->all();
+        $localizer = app(LocalizedContentService::class);
+        $translationType = $resource === 'states' ? 'regions' : $resource;
+        $fields = $localizer->translatableFields();
+        if (isset($fields[$translationType])) {
+            $items = $localizer->localizeMany($translationType, $items, $fields[$translationType]);
+        }
+        if ($resource === 'service-tiers') {
+            $specialties = [];
+            foreach ($items as $item) {
+                foreach ($item['specialties'] ?? [] as $specialty) {
+                    $specialties[] = (array) $specialty;
+                }
+            }
+            $localizedSpecialties = collect($localizer->localizeMany('specialties', $specialties, ['name']))->keyBy('id');
+            foreach ($items as &$item) {
+                $item['specialties'] = collect($item['specialties'] ?? [])->map(fn ($specialty) => $localizedSpecialties->get($specialty->id, (array) $specialty))->values()->all();
+            }
+            unset($item);
+        }
+        $page->setCollection(collect($items));
+
+        return response()->json($page);
     }
 
     private function resourceConfig(string $resource): ?array
@@ -1140,7 +1160,7 @@ class CoreMasterController extends Controller
         }
     }
 
-    private function masterListData(string $resource, object $record): array
+    private function masterListData(string $resource, object $record, bool $localize = true): array
     {
         $data = (array) $record;
 
@@ -1289,6 +1309,18 @@ class CoreMasterController extends Controller
             );
 
             unset($data['plan_id'], $data['plan_code'], $data['plan_name']);
+        }
+
+        if ($localize) {
+            $translationType = $resource === 'states' ? 'regions' : $resource;
+            $localizer = app(LocalizedContentService::class);
+            $translatable = $localizer->translatableFields();
+            if (isset($translatable[$translationType])) {
+                $data = $localizer->localizeMany($translationType, [$data], $translatable[$translationType])[0];
+            }
+            if ($resource === 'service-tiers' && ! empty($data['specialties'])) {
+                $data['specialties'] = $localizer->localizeMany('specialties', array_map(static fn ($row): array => (array) $row, $data['specialties']), ['name']);
+            }
         }
 
         return $data;

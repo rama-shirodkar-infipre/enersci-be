@@ -318,11 +318,94 @@ class NotificationController extends Controller
             'action_rate' => $sentToday ? round($acted * 100 / $sentToday, 1) : 0,
             'failed' => $failed,
             'channels' => [
-                'email' => ['available' => true], 'push' => ['available' => true],
+                'in_app' => ['available' => true],
+                'email' => ['available' => true],
+                'push' => ['available' => $this->firebaseConfigured(), 'reason' => $this->firebaseConfigured() ? null : 'Firebase project ID or service account is not configured.'],
                 'sms' => ['available' => false, 'reason' => 'SMS provider is not configured.'],
                 'whatsapp' => ['available' => false, 'reason' => 'WhatsApp provider is not configured.'],
             ],
         ]]);
+    }
+
+    /** List the editable workflow notification rules configured from the recipient matrix. */
+    public function eventSettings(Request $request): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+
+        $rules = DB::table('notification_event_settings')->orderBy('module_name')->orderBy('event_name')->get()
+            ->map(function (object $rule): object {
+                $rule->channels = json_decode($rule->channels, true) ?: [];
+                $rule->available_channels = json_decode($rule->available_channels, true) ?: [];
+                if (! $this->firebaseConfigured()) {
+                    $rule->available_channels = array_values(array_diff($rule->available_channels, ['push']));
+                    $rule->channels = array_values(array_diff($rule->channels, ['push']));
+                }
+
+                return $rule;
+            });
+
+        return response()->json(['data' => $rules]);
+    }
+
+    /** Save channel selections and enabled state without allowing client-defined recipients. */
+    public function saveEventSettings(Request $request): JsonResponse
+    {
+        if (! $this->isAdmin((int) $request->user()->id)) {
+            return response()->json(['message' => 'Admin access is required.'], 403);
+        }
+
+        $validated = $request->validate([
+            'rules' => ['required', 'array', 'min:1', 'max:100'],
+            'rules.*.event_key' => ['required', 'string', 'max:120', 'distinct', 'exists:notification_event_settings,event_key'],
+            'rules.*.enabled' => ['required', 'boolean'],
+            'rules.*.channels' => ['required', 'array', 'max:3'],
+            'rules.*.channels.*' => ['required', 'distinct', Rule::in(['in_app', 'email', 'push'])],
+        ]);
+
+        DB::transaction(function () use ($validated, $request): void {
+            foreach ($validated['rules'] as $rule) {
+                $record = DB::table('notification_event_settings')->where('event_key', $rule['event_key'])->lockForUpdate()->first();
+                $available = json_decode($record->available_channels, true) ?: [];
+                if (! $this->firebaseConfigured()) {
+                    $available = array_values(array_diff($available, ['push']));
+                }
+                $unsupported = array_diff($rule['channels'], $available);
+                if ($unsupported !== []) {
+                    abort(response()->json([
+                        'message' => 'One or more selected channels are not available for '.$record->event_name.'.',
+                        'event_key' => $record->event_key,
+                        'unavailable_channels' => array_values($unsupported),
+                    ], 422));
+                }
+                if (! $record->dispatch_configured && (bool) $rule['enabled']) {
+                    abort(response()->json([
+                        'message' => 'Recipient delivery has not been implemented for '.$record->event_name.'.',
+                        'event_key' => $record->event_key,
+                    ], 422));
+                }
+
+                DB::table('notification_event_settings')->where('id', $record->id)->update([
+                    'enabled' => (bool) $rule['enabled'],
+                    'channels' => json_encode(array_values($rule['channels']), JSON_THROW_ON_ERROR),
+                    'updated_at' => now(),
+                ]);
+            }
+
+            DB::table('audit_events')->insert([
+                'actor_id' => $request->user()->id,
+                'action' => 'notification.event_settings.updated',
+                'resource_type' => 'notification_event_settings',
+                'resource_id' => 'matrix',
+                'ip_address' => $request->ip(),
+                'trace_id' => $request->header('X-Trace-Id'),
+                'details' => json_encode(['updated_event_count' => count($validated['rules'])], JSON_THROW_ON_ERROR),
+                'created_at' => now(),
+            ]);
+        });
+
+        return response()->json(['message' => 'Notification settings saved.', 'updated_count' => count($validated['rules'])]);
     }
 
     /** Send a message to a selected account or an audience segment. */
@@ -340,6 +423,9 @@ class NotificationController extends Controller
             'template_id' => ['nullable', 'integer', 'exists:notification_templates,id'],
             'subject' => ['nullable', 'string', 'max:255'], 'message' => ['required_without:template_id', 'nullable', 'string', 'max:10000'],
         ]);
+        if (! $this->notifications->isChannelEnabled('communication.manual', $v['channel'])) {
+            return response()->json(['message' => 'This channel is disabled in notification settings.'], 422);
+        }
         $template = null;
         if (! empty($v['template_id'])) {
             $template = DB::table('notification_templates')->where('id', $v['template_id'])->where('state', 'published')->first();
@@ -431,5 +517,12 @@ class NotificationController extends Controller
             ->where(fn (Builder $query) => $query->whereNull('starts_at')->orWhere('starts_at', '<=', now()))
             ->where(fn (Builder $query) => $query->whereNull('ends_at')->orWhere('ends_at', '>', now()))
             ->exists();
+    }
+
+    private function firebaseConfigured(): bool
+    {
+        $path = (string) config('services.firebase.service_account_path');
+
+        return (string) config('services.firebase.project_id') !== '' && $path !== '' && is_file($path);
     }
 }

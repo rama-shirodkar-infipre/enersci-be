@@ -24,7 +24,7 @@ class ConsultationDemoSeeder extends Seeder
             [
                 'name' => 'Demo Admin',
                 'phone' => null,
-                'password' => $password,
+                'password' => 'Admin@123',
                 'status' => 'active',
             ],
         );

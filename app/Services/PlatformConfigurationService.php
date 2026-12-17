@@ -34,6 +34,11 @@ class PlatformConfigurationService
                 : ($configuration['default_locale_code'] ?? $legacyDefault);
         }
 
+        if (! $configuration['default_locale_code'] || ! DB::table('locales')->where('code', $configuration['default_locale_code'])->where('is_active', true)->exists()) {
+            $configuration['default_locale_code'] = DB::table('locales')->where('code', 'en')->where('is_active', true)->value('code')
+                ?: DB::table('locales')->where('is_active', true)->orderBy('id')->value('code');
+        }
+
         return [
             'data' => $configuration,
             'version' => $record ? (int) $record->version : 0,
@@ -57,7 +62,7 @@ class PlatformConfigurationService
                 'mask_data_in_exports' => true,
                 'session_timeout_enabled' => true,
             ],
-            'default_locale_code' => DB::table('locales')->where('code', 'sw')->where('is_active', true)->value('code'),
+            'default_locale_code' => DB::table('locales')->where('code', 'en')->where('is_active', true)->value('code'),
         ];
     }
 

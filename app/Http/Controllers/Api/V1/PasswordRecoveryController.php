@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\NotificationService;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -25,7 +26,9 @@ class PasswordRecoveryController extends Controller
         $email = Str::lower(trim($validated['email']));
 
         try {
-            Password::sendResetLink(['email' => $email]);
+            if (app(NotificationService::class)->isChannelEnabled('account.password_reset_requested', 'email')) {
+                Password::sendResetLink(['email' => $email]);
+            }
         } catch (Throwable $exception) {
             Log::warning('A password reset email could not be sent.', [
                 'exception_type' => $exception::class,

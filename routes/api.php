@@ -14,6 +14,7 @@ use App\Http\Controllers\Api\V1\ClinicianOnboardingController;
 use App\Http\Controllers\Api\V1\ConsultationController;
 use App\Http\Controllers\Api\V1\ConsultationSchedulingController;
 use App\Http\Controllers\Api\V1\ConsultationWorkflowController;
+use App\Http\Controllers\Api\V1\ContentTranslationController;
 use App\Http\Controllers\Api\V1\CoreMasterController;
 use App\Http\Controllers\Api\V1\DeviceController;
 use App\Http\Controllers\Api\V1\DriverApplicationController;
@@ -60,6 +61,7 @@ Route::prefix('v1')->group(function (): void {
 
         Route::middleware(['ability:platform', 'module.permission'])->group(function (): void {
             Route::get('/me', [AuthController::class, 'me']);
+            Route::patch('/me/locale', [AuthController::class, 'updateLocale']);
             Route::get('/me/permissions', [AdminModulePermissionController::class, 'currentUserPermissions']);
             Route::post('/logout', [AuthController::class, 'logout']);
 
@@ -87,6 +89,8 @@ Route::prefix('v1')->group(function (): void {
             Route::post('/admin/coordinators', [AdminAccountController::class, 'createCoordinator']);
             Route::get('/admin/roles', [AdminAccountController::class, 'roles']);
             Route::get('/admin/modules', [AdminModulePermissionController::class, 'modules']);
+            Route::get('/admin/content-translations/{type}/{id}', [ContentTranslationController::class, 'show']);
+            Route::put('/admin/content-translations/{type}/{id}', [ContentTranslationController::class, 'update']);
             Route::post('/admin/modules', [AdminModulePermissionController::class, 'createModule']);
             Route::patch('/admin/modules/{module}', [AdminModulePermissionController::class, 'updateModule']);
             Route::get('/admin/roles/{role}/module-permissions', [AdminModulePermissionController::class, 'rolePermissions']);
@@ -134,6 +138,8 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/admin/notification-deliveries', [NotificationController::class, 'deliveries']);
             Route::get('/admin/communications/summary', [NotificationController::class, 'communicationSummary']);
             Route::post('/admin/communications', [NotificationController::class, 'sendCommunication']);
+            Route::get('/admin/notification-event-settings', [NotificationController::class, 'eventSettings']);
+            Route::put('/admin/notification-event-settings', [NotificationController::class, 'saveEventSettings']);
 
             Route::get('/policies', [PatientAdministrationController::class, 'policies']);
             Route::get('/policies/{key}', [PatientAdministrationController::class, 'showPolicy']);

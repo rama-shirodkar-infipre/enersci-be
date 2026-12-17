@@ -7,9 +7,9 @@ use App\Models\User;
 use App\Services\TotpService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Str;
 
 class AuthController extends Controller
@@ -152,9 +152,26 @@ class AuthController extends Controller
                 'name' => $user->name,
                 'email' => $user->email,
                 'phone' => $user->phone,
+                'preferred_locale_id' => $user->preferred_locale_id,
+                'preferred_locale_code' => $user->preferred_locale_id ? DB::table('locales')->where('id', $user->preferred_locale_id)->value('code') : null,
                 'roles' => $roles,
             ],
         ]);
+    }
+
+    /** Persist the authenticated user's interface language preference. */
+    public function updateLocale(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'locale_code' => ['required', 'string', 'max:20', 'exists:locales,code'],
+        ]);
+        $locale = DB::table('locales')->where('code', $validated['locale_code'])->where('is_active', true)->first(['id', 'code', 'name']);
+        if (! $locale) {
+            return response()->json(['message' => 'This language is not currently enabled.'], 422);
+        }
+        DB::table('users')->where('id', $request->user()->id)->update(['preferred_locale_id' => $locale->id, 'updated_at' => now()]);
+
+        return response()->json(['data' => ['preferred_locale' => $locale]]);
     }
 
     /** Revoke only the token used for this request. */
@@ -237,6 +254,8 @@ class AuthController extends Controller
                     'name' => $user->name,
                     'email' => $user->email,
                     'phone' => $user->phone,
+                    'preferred_locale_id' => $user->preferred_locale_id,
+                    'preferred_locale_code' => $user->preferred_locale_id ? DB::table('locales')->where('id', $user->preferred_locale_id)->value('code') : null,
                     'current_role' => $roles->first()?->code,
                     'roles' => $roles,
                     'onboarding_only' => in_array('onboarding', $abilities, true),

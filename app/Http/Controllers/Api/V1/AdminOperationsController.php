@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Notifications\StaffAccessApprovedNotification;
+use App\Services\NotificationService;
 use App\Services\SpecialistDirectoryService;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
@@ -348,7 +349,9 @@ class AdminOperationsController extends Controller
         });
 
         try {
-            $resetStatus = Password::sendResetLink(['email' => $user->email]);
+            $resetStatus = app(NotificationService::class)->isChannelEnabled('user.invitation_sent', 'email')
+                ? Password::sendResetLink(['email' => $user->email])
+                : null;
         } catch (Throwable $exception) {
             Log::error('Staff invitation email could not be sent.', [
                 'user_id' => $user->id,
@@ -399,7 +402,9 @@ class AdminOperationsController extends Controller
         }
 
         try {
-            $status = Password::sendResetLink(['email' => $record->email]);
+            $status = app(NotificationService::class)->isChannelEnabled('user.invitation_sent', 'email')
+                ? Password::sendResetLink(['email' => $record->email])
+                : null;
         } catch (Throwable $exception) {
             Log::error('Staff invitation resend email could not be sent.', [
                 'user_id' => $user,
@@ -442,8 +447,11 @@ class AdminOperationsController extends Controller
                 : 'The invitation and password steps must be completed before approval.'], 409);
         }
 
+        $accessEmailEnabled = app(NotificationService::class)->isChannelEnabled('user.access_approved', 'email');
         try {
-            $record->notify(new StaffAccessApprovedNotification);
+            if ($accessEmailEnabled) {
+                $record->notify(new StaffAccessApprovedNotification);
+            }
         } catch (Throwable $exception) {
             Log::error('Staff access approval email could not be sent.', [
                 'user_id' => $user,
@@ -469,9 +477,11 @@ class AdminOperationsController extends Controller
         });
 
         return response()->json([
-            'message' => 'User approved, verified, and access enabled. The user has been emailed.',
+            'message' => $accessEmailEnabled
+                ? 'User approved, verified, and access enabled. The user has been emailed.'
+                : 'User approved, verified, and access enabled. The approval email is disabled in notification settings.',
             'data' => $this->userData($record->fresh()),
-            'access_email_sent' => true,
+            'access_email_sent' => $accessEmailEnabled,
         ]);
     }
 
